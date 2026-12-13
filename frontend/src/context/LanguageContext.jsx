@@ -48,8 +48,8 @@ export const translations = {
     feature_schemes_desc: 'Search Ayushman Bharat PM-JAY, state health cards, eligibility criteria, and step-by-step insurance claim guides.',
 
     // Assistant
-    assistant_title: 'Multilingual Health Navigator',
-    assistant_placeholder: 'Ask about appointments, report terms, symptoms, or schemes...',
+    assistant_title: 'Multilingual Voice & Health Assistant',
+    assistant_placeholder: 'Ask or speak symptoms (e.g. cough remedies), reports, or schemes...',
     assistant_send: 'Send',
     assistant_disclaimer: 'Educational assistant only. Not a medical diagnosis or prescription. In emergency, call 108.',
     assistant_voice_ready: 'Voice input supported in Chrome / Edge',
@@ -169,8 +169,8 @@ export const translations = {
     feature_schemes_desc: 'आयुष्मान भारत (PM-JAY), राज्य स्वास्थ्य योजनाएं, पात्रता नियम और बीमा क्लेम की संपूर्ण जानकारी।',
 
     // Assistant
-    assistant_title: 'बहुभाषी स्वास्थ्य मित्र',
-    assistant_placeholder: 'अपॉइंटमेंट, रिपोर्ट, लक्षण या योजना के बारे में पूछें...',
+    assistant_title: 'बहुभाषी वॉइस स्वास्थ्य मित्र',
+    assistant_placeholder: 'खांसी/बुखार के घरेलू उपाय, रिपोर्ट या डॉक्टर पूछें...',
     assistant_send: 'भेजें',
     assistant_disclaimer: 'केवल शैक्षणिक सहायक। यह चिकित्सा निदान या नुस्खा नहीं है। आपातकाल में 108 पर कॉल करें।',
     assistant_voice_ready: 'माइक्रोफ़ोन आवाज़ इनपुट समर्थित',
@@ -290,8 +290,8 @@ export const translations = {
     feature_schemes_desc: 'महात्मा जोतीराव फुले जन आरोग्य योजना (MJPJAY), आयुष्मान भारत, मोफत उपचार पात्रता व विमा क्लेम मार्गदर्शन.',
 
     // Assistant
-    assistant_title: 'बहुभाषी आरोग्य सहाय्यक',
-    assistant_placeholder: 'अपॉइंटमेंट, रक्त चाचणी, लक्षणे किंवा योजनांविषयी विचारा...',
+    assistant_title: 'बहुभाषी व्हॉइस आरोग्य सहाय्यक',
+    assistant_placeholder: 'खोकला/ताप घरगुती उपाय, अहवाल किंवा डॉक्टर विचारा...',
     assistant_send: 'पाठवा',
     assistant_disclaimer: 'केवळ शैक्षणिक सहाय्यक. हे औषध किंवा वैद्यकीय निदान नाही. आणीबाणीत 108 डायल करा.',
     assistant_voice_ready: 'आवाज इनपुट उपलब्ध',

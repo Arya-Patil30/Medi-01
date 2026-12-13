@@ -817,5 +817,70 @@ def test_lab_guideline_tables_not_misread_as_biomarkers(client):
     assert 'random blood sugar' in names[0]
 
 
+def test_assistant_home_remedies_cough_english(client):
+    """Home remedies queries return remedies, days duration, doctor warning signs, and spoken text."""
+    res = client.post('/api/assistant/chat', json={
+        'message': 'I have cough, tell me home remedies and when to visit doctor',
+        'language': 'en',
+    })
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data['is_emergency'] is False
+    assert data.get('spoken_text')
+    card = data.get('remedy_card')
+    assert card is not None
+    assert card['condition_id'] == 'cough'
+    assert '3 to 5' in card['duration_days']
+    assert len(card['remedies']) >= 3
+    assert len(card['doctor_signs']) >= 3
+    assert '/doctors?specialization=Pulmonologist' in data.get('action_link', '')
+
+
+def test_assistant_home_remedies_multilingual_voice(client):
+    """Marathi and Hindi remedy queries return localized remedy cards and spoken voice scripts."""
+    res_mr = client.post('/api/assistant/chat', json={
+        'message': 'खोकल्यावर घरगुती उपाय सांगा',
+        'language': 'mr',
+    })
+    assert res_mr.status_code == 200
+    mr = res_mr.get_json()
+    assert mr['remedy_card']['condition_id'] == 'cough'
+    assert '३ ते ५ दिवस' in mr['remedy_card']['duration_days']
+    assert len(mr['remedy_card']['doctor_signs']) >= 3
+    assert 'खोकला' in mr.get('spoken_text', '')
+
+    res_mr_inflected = client.post('/api/assistant/chat', json={
+        'message': 'तापावर घरगुती उपाय',
+        'language': 'mr',
+    })
+    assert res_mr_inflected.status_code == 200
+    assert res_mr_inflected.get_json()['remedy_card']['condition_id'] == 'fever'
+
+    res_hi = client.post('/api/assistant/chat', json={
+        'message': 'एसिडिटी और गैस के घरेलू उपाय',
+        'language': 'hi',
+    })
+    assert res_hi.status_code == 200
+    hi = res_hi.get_json()
+    assert hi['remedy_card']['condition_id'] == 'acidity'
+    assert '2 से 3 दिन' in hi['remedy_card']['duration_days']
+    assert len(hi['remedy_card']['doctor_signs']) >= 3
+    assert 'एसिडिटी' in hi.get('spoken_text', '')
+
+
+def test_assistant_home_remedies_overview(client):
+    """Asking generically for home remedies returns supported conditions overview and voice script."""
+    res = client.post('/api/assistant/chat', json={
+        'message': 'What home remedies do you support?',
+        'language': 'en',
+    })
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data['is_emergency'] is False
+    assert 'Cough' in data['response']
+    assert data.get('spoken_text')
+
+
+
 
 

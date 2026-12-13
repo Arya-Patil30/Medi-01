@@ -1,9 +1,68 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { MessageSquare, X, Send, Bot, User, Mic, MicOff, Volume2, Sparkles, AlertTriangle, ArrowRight } from 'lucide-react';
+import {
+  X, Send, Bot, User, Mic, MicOff, Volume2, VolumeX,
+  ArrowRight, Clock, AlertTriangle, Leaf, Stethoscope, Square
+} from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { apiUrl } from '../utils/api';
+
+function buildWelcomeText(language) {
+  if (language === 'hi') {
+    return (
+      "नमस्ते! मैं आपका मेडीकियोस्क वॉइस स्वास्थ्य मित्र हूँ।\n" +
+      "• सामान्य लक्षणों (खांसी, बुखार, एसिडिटी, सिरदर्द) के घरेलू उपाय, कितने दिन करें और कब डॉक्टर को दिखाएं पूछें।\n" +
+      "• डॉक्टर अपॉइंटमेंट, लैब रिपोर्ट, 3D शरीर या सरकारी योजनाओं की जानकारी लें।\n" +
+      "बोलकर पूछने के लिए नीचे 🎙️ माइक बटन दबाएं!"
+    );
+  }
+  if (language === 'mr') {
+    return (
+      "नमस्कार! मी आपला मेडीकिओस्क व्हॉइस आरोग्य सहाय्यक आहे.\n" +
+      "• सामान्य आजारांवर (खोकला, ताप, अ‍ॅसिडिटी, डोकेदुखी) घरगुती उपाय, किती दिवस करावे आणि डॉक्टरांकडे कधी जावे ते विचारा.\n" +
+      "• डॉक्टर अपॉइंटमेंट, रक्त अहवाल, 3D शरीर आणि शासकीय योजनांविषयी माहिती मिळवा.\n" +
+      "बोलून विचारण्यासाठी खालील 🎙️ माइक बटण दाबा!"
+    );
+  }
+  return (
+    "Hello! I am your Medikiosk Voice Healthcare Assistant.\n" +
+    "• Ask for home remedies for common symptoms (cough, fever, acidity, headache), how many days to follow them, and signs to visit a doctor.\n" +
+    "• Get help booking doctors, understanding lab reports, 3D anatomy, or govt schemes.\n" +
+    "Tap the 🎙️ microphone below to talk with voice!"
+  );
+}
+
+function getSpeechLang(language) {
+  if (language === 'mr') return 'mr-IN';
+  if (language === 'hi') return 'hi-IN';
+  return 'en-IN';
+}
+
+function sanitizeForSpeech(text) {
+  return (text || '')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
+    .replace(/[*#_`•]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function FormattedMessageText({ text }) {
+  const parts = String(text || '').split(/(\*\*[^*]+\*\*)/g);
+  return (
+    <p className="whitespace-pre-line text-[13px]">
+      {parts.map((part, idx) =>
+        part.startsWith('**') && part.endsWith('**') ? (
+          <strong key={idx} className="font-semibold">
+            {part.slice(2, -2)}
+          </strong>
+        ) : (
+          <React.Fragment key={idx}>{part}</React.Fragment>
+        )
+      )}
+    </p>
+  );
+}
 
 export default function AssistantWidget() {
   const [isOpen, setIsOpen] = useState(false);
@@ -11,89 +70,190 @@ export default function AssistantWidget() {
   const [inputText, setInputText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [speakingMsgId, setSpeakingMsgId] = useState(null);
+  const [autoSpeak, setAutoSpeak] = useState(true);
+  const [voiceError, setVoiceError] = useState('');
+  const [liveTranscript, setLiveTranscript] = useState('');
+
   const messagesEndRef = useRef(null);
+  const recognitionRef = useRef(null);
   const { language, t, tr } = useLanguage();
   const { user } = useAuth();
 
-  // Initialize greeting on first open
+  // Initialize or keep single welcome message synced with selected language
   useEffect(() => {
-    if (messages.length === 0) {
-      let welcomeMsg = "Hello! I am your Medikiosk Healthcare Navigator. How can I help you with doctors, lab reports, 3D anatomy, or government schemes today?";
-      if (language === 'hi') {
-        welcomeMsg = "नमस्ते! मैं आपका मेडीकियोस्क स्वास्थ्य मित्र हूँ। डॉक्टर अपॉइंटमेंट, लैब रिपोर्ट, 3D शरीर या सरकारी योजनाओं में मैं आपकी क्या मदद करूँ?";
-      } else if (language === 'mr') {
-        welcomeMsg = "नमस्कार! मी आपला मेडीकिओस्क आरोग्य सहाय्यक आहे. डॉक्टर अपॉइंटमेंट, रक्त तपासणी अहवाल, 3D शरीर किंवा सरकारी योजनांबाबत मी कशी मदत करू?";
+    const welcomeText = buildWelcomeText(language);
+    setMessages((prev) => {
+      if (prev.length === 0 || (prev.length === 1 && prev[0].id === 1)) {
+        return [
+          {
+            id: 1,
+            sender: 'bot',
+            text: welcomeText,
+            spokenText: welcomeText,
+            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          }
+        ];
       }
-      setMessages([
-        {
-          id: 1,
-          sender: 'bot',
-          text: welcomeMsg,
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        }
-      ]);
-    }
+      return prev;
+    });
   }, [language]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, isOpen]);
+  }, [messages, isOpen, liveTranscript]);
+
+  // Cleanup recognition & TTS on unmount or close
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.stop();
+      } catch {}
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const stopSpeaking = () => {
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeaking(false);
+    setSpeakingMsgId(null);
+  };
+
+  const speakText = (text, msgId = null) => {
+    if (typeof window === 'undefined' || !window.speechSynthesis || !text) return;
+    window.speechSynthesis.cancel();
+
+    const cleanText = sanitizeForSpeech(text);
+    if (!cleanText) return;
+
+    const utterance = new SpeechSynthesisUtterance(cleanText);
+    const targetLang = getSpeechLang(language);
+    utterance.lang = targetLang;
+    utterance.rate = 0.96;
+
+    const voices = window.speechSynthesis.getVoices() || [];
+    if (voices.length > 0) {
+      const exactMatch = voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase());
+      const prefixMatch = voices.find((v) => v.lang.toLowerCase().startsWith(language.toLowerCase()));
+      // Marathi uses Devanagari; hi-IN voice is a much clearer fallback than English if mr-IN is absent
+      const devanagariFallback = language === 'mr'
+        ? voices.find((v) => v.lang.toLowerCase().startsWith('hi'))
+        : null;
+      const chosen = exactMatch || prefixMatch || devanagariFallback;
+      if (chosen) utterance.voice = chosen;
+    }
+
+    utterance.onstart = () => {
+      setIsSpeaking(true);
+      setSpeakingMsgId(msgId);
+    };
+    utterance.onend = () => {
+      setIsSpeaking(false);
+      setSpeakingMsgId(null);
+    };
+    utterance.onerror = () => {
+      setIsSpeaking(false);
+      setSpeakingMsgId(null);
+    };
+
+    window.speechSynthesis.speak(utterance);
+  };
 
   // Speech Recognition (Web Speech API)
   const handleToggleVoice = () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      alert(tr(
-        "Speech recognition is not supported in this browser. Please try in Google Chrome or Microsoft Edge.",
-        "इस ब्राउज़र में वॉइस इनपुट समर्थित नहीं है। कृपया Google Chrome या Microsoft Edge का उपयोग करें।",
-        "या ब्राउझरमध्ये आवाज ओळख सेवा उपलब्ध नाही. कृपया Google Chrome किंवा Microsoft Edge वापरा."
+      setVoiceError(tr(
+        "Voice input is not supported in this browser. Please use Chrome or Edge.",
+        "इस ब्राउज़र में वॉइस इनपुट समर्थित नहीं है। कृपया Chrome या Edge का उपयोग करें।",
+        "या ब्राउझरमध्ये आवाज ओळख सेवा उपलब्ध नाही. कृपया Chrome किंवा Edge वापरा."
       ));
       return;
     }
 
     if (isListening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {}
       setIsListening(false);
+      setLiveTranscript('');
       return;
     }
 
+    stopSpeaking();
+    setVoiceError('');
+    setLiveTranscript('');
+
     try {
       const recognition = new SpeechRecognition();
-      recognition.lang = language === 'mr' ? 'mr-IN' : language === 'hi' ? 'hi-IN' : 'en-US';
+      recognitionRef.current = recognition;
+      recognition.lang = getSpeechLang(language);
       recognition.continuous = false;
-      recognition.interimResults = false;
+      recognition.interimResults = true;
+
+      let finalTranscript = '';
 
       recognition.onstart = () => setIsListening(true);
-      recognition.onend = () => setIsListening(false);
-      recognition.onerror = () => setIsListening(false);
 
       recognition.onresult = (event) => {
-        const transcript = event.results[0][0].transcript;
-        setInputText(transcript);
-        handleSend(transcript);
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const piece = event.results[i][0].transcript;
+          if (event.results[i].isFinal) {
+            finalTranscript += piece;
+          } else {
+            interim += piece;
+          }
+        }
+        const combined = (finalTranscript || interim).trim();
+        setLiveTranscript(combined);
+        setInputText(combined);
+      };
+
+      recognition.onerror = (event) => {
+        setIsListening(false);
+        setLiveTranscript('');
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          setVoiceError(tr(
+            "Microphone access blocked. Please allow mic permission in your browser.",
+            "माइक्रोफ़ोन अनुमति बंद है। कृपया ब्राउज़र में माइक की अनुमति दें।",
+            "मायक्रोफोन परवानगी नाकारली आहे. कृपया ब्राउझरमध्ये माइकला परवानगी द्या."
+          ));
+        } else if (event.error === 'no-speech') {
+          setVoiceError(tr(
+            "No voice detected. Tap the mic and speak clearly near your microphone.",
+            "कोई आवाज सुनाई नहीं दी। माइक दबाएं और स्पष्ट बोलें।",
+            "आवाज ऐकू आला नाही. माइक दाबून स्पष्टपणे बोला."
+          ));
+        }
+      };
+
+      recognition.onend = () => {
+        setIsListening(false);
+        setLiveTranscript('');
+        const textToSubmit = finalTranscript.trim();
+        if (textToSubmit) {
+          setInputText(textToSubmit);
+          handleSend(textToSubmit, { fromVoice: true });
+        }
       };
 
       recognition.start();
     } catch (err) {
       console.error(err);
       setIsListening(false);
+      setLiveTranscript('');
     }
   };
 
-  // Text to Speech
-  const speakText = (text) => {
-    if (!window.speechSynthesis) return;
-    window.speechSynthesis.cancel();
-    // Strip markdown formatting for voice
-    const cleanText = text.replace(/[*#_`]/g, '');
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    utterance.lang = language === 'mr' ? 'mr-IN' : language === 'hi' ? 'hi-IN' : 'en-US';
-    utterance.rate = 0.95;
-    window.speechSynthesis.speak(utterance);
-  };
-
-  const handleSend = async (overrideText) => {
-    const textToSend = overrideText || inputText;
-    if (!textToSend.trim() || isLoading) return;
+  const handleSend = async (overrideText, options = {}) => {
+    const textToSend = (overrideText || inputText || '').trim();
+    if (!textToSend || isLoading) return;
 
     const userMessage = {
       id: Date.now(),
@@ -104,6 +264,7 @@ export default function AssistantWidget() {
 
     setMessages((prev) => [...prev, userMessage]);
     setInputText('');
+    setVoiceError('');
     setIsLoading(true);
 
     try {
@@ -112,34 +273,43 @@ export default function AssistantWidget() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: textToSend,
-          language: language,
+          language,
           user_name: user?.full_name?.split(' ')[0] || 'Friend'
         })
       });
 
       const data = await res.json();
+      const botId = Date.now() + 1;
       const botMessage = {
-        id: Date.now() + 1,
+        id: botId,
         sender: 'bot',
         text: data.response,
+        spokenText: data.spoken_text || data.response,
         isEmergency: data.is_emergency,
+        remedyCard: data.remedy_card || null,
         actionLink: data.action_link,
         actionText: data.action_text,
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
 
       setMessages((prev) => [...prev, botMessage]);
+
+      if (autoSpeak || options.fromVoice) {
+        speakText(botMessage.spokenText, botId);
+      }
     } catch (error) {
+      const fallbackText = tr(
+        "I am having trouble connecting to the healthcare engine. Please check your connection and try again.",
+        "हेल्थकेयर इंजन से जुड़ने में समस्या हो रही है। कृपया अपना नेटवर्क जांचें और पुनः प्रयास करें।",
+        "आरोग्य यंत्रणेशी संपर्क साधण्यात अडचण येत आहे. कृपया कनेक्शन तपासा आणि पुन्हा प्रयत्न करा."
+      );
       setMessages((prev) => [
         ...prev,
         {
           id: Date.now() + 1,
           sender: 'bot',
-          text: tr(
-            "I am having trouble connecting to the healthcare engine. Please check your connection and try again.",
-            "हेल्थकेयर इंजन से जुड़ने में समस्या हो रही है। कृपया अपना नेटवर्क जांचें और पुनः प्रयास करें।",
-            "आरोग्य यंत्रणेशी संपर्क साधण्यात अडचण येत आहे. कृपया कनेक्शन तपासा आणि पुन्हा प्रयत्न करा."
-          ),
+          text: fallbackText,
+          spokenText: fallbackText,
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         }
       ]);
@@ -149,10 +319,30 @@ export default function AssistantWidget() {
   };
 
   const samplePrompts = [
-    { label: language === 'mr' ? 'अपॉइंटमेंट कशी बुक करावी?' : language === 'hi' ? 'अपॉइंटमेंट कैसे बुक करें?' : 'How to book an appointment?' },
-    { label: language === 'mr' ? 'रक्त अहवाल समजून घ्या' : language === 'hi' ? 'ब्लड रिपोर्ट कैसे समझें' : 'Help me understand my lab report' },
-    { label: language === 'mr' ? 'आयुष्मान भारत योजना काय आहे?' : language === 'hi' ? 'आयुष्मान भारत योजना की जानकारी' : 'What is Ayushman Bharat PM-JAY?' },
-    { label: language === 'mr' ? '3D शरीराचे अवयव पाहा' : language === 'hi' ? '3D शरीर रचना कैसे देखें' : 'Show me the 3D human anatomy' }
+    {
+      label: tr('Home remedies for cough', 'खांसी के घरेलू उपाय', 'खोकल्यावर घरगुती उपाय'),
+      badge: '🌿'
+    },
+    {
+      label: tr('Remedies for fever', 'बुखार के घरेलू उपाय', 'तापावर घरगुती उपाय'),
+      badge: '🌡️'
+    },
+    {
+      label: tr('Acidity & gas relief', 'एसिडिटी और गैस के उपाय', 'अ‍ॅसिडिटीवर घरगुती उपाय'),
+      badge: '🍵'
+    },
+    {
+      label: tr('How to book an appointment?', 'अपॉइंटमेंट कैसे बुक करें?', 'अपॉइंटमेंट कशी बुक करावी?'),
+      badge: '🩺'
+    },
+    {
+      label: tr('Help me understand my lab report', 'ब्लड रिपोर्ट कैसे समझें', 'रक्त अहवाल समजून घ्या'),
+      badge: '📋'
+    },
+    {
+      label: tr('What is Ayushman Bharat PM-JAY?', 'आयुष्मान भारत योजना की जानकारी', 'आयुष्मान भारत योजना काय आहे?'),
+      badge: '🏛️'
+    }
   ];
 
   return (
@@ -162,7 +352,7 @@ export default function AssistantWidget() {
         <button
           onClick={() => setIsOpen(true)}
           className="flex items-center gap-2.5 bg-gradient-to-r from-sky-600 to-teal-600 hover:from-sky-700 hover:to-teal-700 text-white font-bold p-3.5 sm:px-5 sm:py-3.5 rounded-full shadow-2xl hover:shadow-sky-500/30 transform hover:-translate-y-1 transition-all duration-200 group"
-          aria-label="Open Healthcare Assistant"
+          aria-label="Open Healthcare Voice Assistant"
         >
           <div className="relative">
             <Bot className="w-6 h-6 animate-pulse" />
@@ -176,29 +366,68 @@ export default function AssistantWidget() {
 
       {/* Chat Window Modal */}
       {isOpen && (
-        <div className="w-[92vw] sm:w-[420px] h-[580px] max-h-[85vh] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <div className="w-[92vw] sm:w-[440px] h-[610px] max-h-[86vh] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
           {/* Header */}
-          <div className="bg-gradient-to-r from-sky-700 via-sky-600 to-teal-600 p-4 text-white flex items-center justify-between shadow-md">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-full bg-white/20 backdrop-blur-xs flex items-center justify-center">
+          <div className="bg-gradient-to-r from-sky-700 via-sky-600 to-teal-600 px-4 py-3 text-white flex items-center justify-between shadow-md">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-full bg-white/20 backdrop-blur-xs flex items-center justify-center shrink-0">
                 <Bot className="w-5 h-5 text-white" />
               </div>
-              <div>
-                <h3 className="font-bold text-sm tracking-wide">
+              <div className="min-w-0">
+                <h3 className="font-bold text-sm tracking-wide truncate">
                   {t('assistant_title')}
                 </h3>
                 <span className="text-[11px] text-sky-100 flex items-center gap-1">
                   <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full"></span>
-                  <span>EN • हिन्दी • मराठी Active</span>
+                  <span>EN • हिन्दी • मराठी • 🎙️ Voice</span>
                 </span>
               </div>
             </div>
-            <button
-              onClick={() => setIsOpen(false)}
-              className="text-white/80 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isSpeaking && (
+                <button
+                  onClick={stopSpeaking}
+                  className="flex items-center gap-1 bg-rose-500 hover:bg-rose-600 text-white text-[11px] font-bold px-2 py-1 rounded-lg transition-colors"
+                  title={tr('Stop voice', 'आवाज़ रोकें', 'आवाज थांबवा')}
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  <span>{tr('Stop', 'रोकें', 'थांबा')}</span>
+                </button>
+              )}
+
+              <button
+                onClick={() => {
+                  const next = !autoSpeak;
+                  setAutoSpeak(next);
+                  if (!next) stopSpeaking();
+                }}
+                className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                  autoSpeak
+                    ? 'bg-emerald-500/30 text-white border border-emerald-300/50'
+                    : 'bg-white/10 text-white/75 hover:bg-white/20'
+                }`}
+                title={tr('Toggle automatic voice replies', 'ऑटो वॉइस जवाब चालू/बंद करें', 'स्वयंचलित आवाज उत्तर चालू/बंद करा')}
+              >
+                {autoSpeak ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">
+                  {autoSpeak ? tr('Voice On', 'वॉइस चालू', 'आवाज सुरू') : tr('Muted', 'म्यूट', 'बंद')}
+                </span>
+              </button>
+
+              <button
+                onClick={() => {
+                  stopSpeaking();
+                  try { recognitionRef.current?.stop(); } catch {}
+                  setIsListening(false);
+                  setIsOpen(false);
+                }}
+                className="text-white/80 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors"
+                aria-label="Close assistant"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           {/* Messages Area */}
@@ -215,7 +444,7 @@ export default function AssistantWidget() {
                 )}
 
                 <div
-                  className={`max-w-[82%] rounded-2xl p-3 leading-relaxed shadow-xs ${
+                  className={`max-w-[85%] rounded-2xl p-3 leading-relaxed shadow-xs ${
                     msg.sender === 'user'
                       ? 'bg-sky-600 text-white rounded-br-none'
                       : msg.isEmergency
@@ -223,9 +452,73 @@ export default function AssistantWidget() {
                       : 'bg-white text-slate-800 border border-slate-200 rounded-bl-none'
                   }`}
                 >
-                  <p className="whitespace-pre-line text-[13px]">{msg.text}</p>
+                  {msg.remedyCard ? (
+                    <div className="space-y-2.5 text-[12.5px]">
+                      {/* Condition Title */}
+                      <div className="flex items-center gap-1.5 font-bold text-emerald-800 text-[13.5px]">
+                        <Leaf className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>{msg.remedyCard.title}</span>
+                      </div>
 
-                  {/* Emergency / Action Link Pill */}
+                      {/* Remedies List */}
+                      <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-2.5">
+                        <div className="font-bold text-emerald-800 text-[11px] uppercase tracking-wide mb-1">
+                          {tr('Home Remedies', 'घरेलू उपाय', 'घरगुती उपाय')}
+                        </div>
+                        <ul className="space-y-1 text-slate-700 list-disc pl-4">
+                          {msg.remedyCard.remedies.map((rem, i) => (
+                            <li key={i}>{rem}</li>
+                          ))}
+                        </ul>
+                      </div>
+
+                      {/* Follow Duration Box */}
+                      <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 flex items-start gap-2">
+                        <Clock className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <div>
+                          <div className="font-bold text-amber-900 text-[11.5px]">
+                            {tr(
+                              `Follow for ${msg.remedyCard.duration_days}`,
+                              `${msg.remedyCard.duration_days} तक करें`,
+                              `${msg.remedyCard.duration_days} उपाय करा`
+                            )}
+                          </div>
+                          <p className="text-amber-800 text-[12px] mt-0.5">
+                            {msg.remedyCard.duration_guidance}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Warning Signs -> Visit Doctor */}
+                      <div className="bg-rose-50 border border-rose-200 rounded-xl p-2.5">
+                        <div className="flex items-center gap-1.5 font-bold text-rose-800 text-[11.5px] mb-1">
+                          <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                          <span>
+                            {tr(
+                              'If you notice these signs, visit a doctor:',
+                              'ये लक्षण दिखें तो तुरंत डॉक्टर के पास जाएं:',
+                              'ही लक्षणे दिसल्यास तात्काळ डॉक्टरांकडे जा:'
+                            )}
+                          </span>
+                        </div>
+                        <ul className="space-y-1 text-rose-900 list-disc pl-4 text-[12px]">
+                          {msg.remedyCard.doctor_signs.map((sign, i) => (
+                            <li key={i}>{sign}</li>
+                          ))}
+                        </ul>
+                      </div>
+
+                      {msg.remedyCard.safety_note && (
+                        <p className="text-[11px] text-slate-500 italic">
+                          ℹ️ {msg.remedyCard.safety_note}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <FormattedMessageText text={msg.text} />
+                  )}
+
+                  {/* Action / Doctor CTA Pill */}
                   {msg.actionLink && (
                     <div className="mt-2.5 pt-2 border-t border-slate-200/60">
                       <Link
@@ -234,24 +527,51 @@ export default function AssistantWidget() {
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
                           msg.isEmergency
                             ? 'bg-red-600 hover:bg-red-700 text-white'
+                            : msg.remedyCard
+                            ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
                             : 'bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200'
                         }`}
                       >
+                        {msg.remedyCard && <Stethoscope className="w-3.5 h-3.5" />}
                         <span>{msg.actionText || tr('Proceed', 'आगे बढ़ें', 'पुढे जा')}</span>
                         <ArrowRight className="w-3.5 h-3.5" />
                       </Link>
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between mt-1 text-[10px] text-slate-400">
+                  <div className="flex items-center justify-between mt-1.5 text-[10px] text-slate-400">
                     <span>{msg.time}</span>
                     {msg.sender === 'bot' && (
                       <button
-                        onClick={() => speakText(msg.text)}
-                        title={tr('Listen to response', 'जवाब सुनें', 'उत्तर ऐका')}
-                        className="p-1 hover:text-sky-600 transition-colors"
+                        onClick={() => {
+                          if (isSpeaking && speakingMsgId === msg.id) {
+                            stopSpeaking();
+                          } else {
+                            speakText(msg.spokenText || msg.text, msg.id);
+                          }
+                        }}
+                        title={
+                          isSpeaking && speakingMsgId === msg.id
+                            ? tr('Stop audio', 'आवाज़ बंद करें', 'आवाज थांबवा')
+                            : tr('Listen to response', 'जवाब सुनें', 'उत्तर ऐका')
+                        }
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors ${
+                          isSpeaking && speakingMsgId === msg.id
+                            ? 'text-rose-600 bg-rose-50 font-semibold'
+                            : 'hover:text-sky-600 text-slate-500'
+                        }`}
                       >
-                        <Volume2 className="w-3.5 h-3.5" />
+                        {isSpeaking && speakingMsgId === msg.id ? (
+                          <>
+                            <Square className="w-2.5 h-2.5 fill-current" />
+                            <span>{tr('Stop', 'रोकें', 'थांबा')}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Volume2 className="w-3.5 h-3.5" />
+                            <span>{tr('Listen', 'सुनें', 'ऐका')}</span>
+                          </>
+                        )}
                       </button>
                     )}
                   </div>
@@ -268,11 +588,40 @@ export default function AssistantWidget() {
             {isLoading && (
               <div className="flex items-center gap-2 text-slate-500 text-xs italic">
                 <Bot className="w-4 h-4 animate-bounce text-sky-600" />
-                <span>{tr('Navigating medical information...', 'चिकित्सा जानकारी खोज रहे हैं...', 'वैद्यकीय माहिती शोधत आहे...')}</span>
+                <span>{tr('Checking remedies & health guidance...', 'घरेलू उपाय और स्वास्थ्य सलाह खोज रहे हैं...', 'घरगुती उपाय व आरोग्य मार्गदर्शन शोधत आहे...')}</span>
               </div>
             )}
             <div ref={messagesEndRef} />
           </div>
+
+          {/* Live Listening / Voice Error Banner */}
+          {isListening && (
+            <div className="px-3 py-1.5 bg-red-50 border-t border-red-200 flex items-center justify-between text-[11px] text-red-700">
+              <div className="flex items-center gap-2 truncate">
+                <span className="w-2 h-2 rounded-full bg-red-500 animate-ping shrink-0" />
+                <span className="font-semibold shrink-0">
+                  {tr('Listening:', 'सुन रहा हूँ:', 'ऐकत आहे:')}
+                </span>
+                <span className="italic truncate">
+                  {liveTranscript || tr('Speak now...', 'अब बोलें...', 'आता बोला...')}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleToggleVoice}
+                className="text-red-700 font-bold underline ml-2 shrink-0"
+              >
+                {tr('Stop', 'रोकें', 'थांबवा')}
+              </button>
+            </div>
+          )}
+
+          {voiceError && !isListening && (
+            <div className="px-3 py-1.5 bg-amber-50 border-t border-amber-200 text-[11px] text-amber-800 flex items-center justify-between">
+              <span>{voiceError}</span>
+              <button type="button" onClick={() => setVoiceError('')} className="ml-2 font-bold">✕</button>
+            </div>
+          )}
 
           {/* Quick Prompts Carousel */}
           <div className="px-3 py-2 bg-slate-100 border-t border-slate-200 flex gap-1.5 overflow-x-auto no-scrollbar">
@@ -280,9 +629,10 @@ export default function AssistantWidget() {
               <button
                 key={idx}
                 onClick={() => handleSend(p.label)}
-                className="shrink-0 text-[11px] bg-white hover:bg-sky-50 text-slate-700 hover:text-sky-700 border border-slate-200 rounded-full px-2.5 py-1 font-medium transition-colors"
+                className="shrink-0 inline-flex items-center gap-1 text-[11px] bg-white hover:bg-sky-50 text-slate-700 hover:text-sky-700 border border-slate-200 rounded-full px-2.5 py-1 font-medium transition-colors"
               >
-                {p.label}
+                <span>{p.badge}</span>
+                <span>{p.label}</span>
               </button>
             ))}
           </div>
@@ -299,12 +649,12 @@ export default function AssistantWidget() {
               <button
                 type="button"
                 onClick={handleToggleVoice}
-                className={`p-2 rounded-xl transition-colors ${
+                className={`p-2 rounded-xl transition-colors shrink-0 ${
                   isListening
-                    ? 'bg-red-500 text-white animate-pulse'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
+                    ? 'bg-red-500 text-white animate-pulse shadow-sm'
+                    : 'bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200'
                 }`}
-                title="Voice Dictation"
+                title={tr('Speak your question (Voice Input)', 'बोलकर पूछें (वॉइस इनपुट)', 'बोलून विचारा (व्हॉइस इनपुट)')}
               >
                 {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
               </button>
@@ -320,7 +670,7 @@ export default function AssistantWidget() {
               <button
                 type="submit"
                 disabled={!inputText.trim() || isLoading}
-                className="p-2 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white rounded-xl shadow-xs transition-colors"
+                className="p-2 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white rounded-xl shadow-xs transition-colors shrink-0"
               >
                 <Send className="w-4 h-4" />
               </button>
