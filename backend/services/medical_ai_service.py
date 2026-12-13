@@ -142,15 +142,26 @@ def _analyze_unmatched_clinical_text(modality: str, text: str, filename: str = "
         'splenomegaly', 'hepatomegaly', 'prostatomegaly', 'hydronephrosis', 'calculus', 'stone',
         'cyst', 'nodule', 'polyp', 'tear', 'sprain', 'dislocation', 'subluxation', 'spondylosis',
         'spondylolisthesis', 'scoliosis', 'arthritis', 'fracture', 'ischemia', 'infarct',
-        'hypertrophy', 'dilatation', 'dilated', 'tachycardia', 'bradycardia', 'block', 'ectopic',
-        'enlarged', 'positive', 'reactive', 'dengue', 'malaria', 'typhoid', 'widal', 'abnormal',
-        'critical', 'severe', 'moderate', 'mild'
+        'hypertrophy', 'dilatation', 'dilated', 'tachycardia', 'bradycardia',
+        'heart block', 'av block', 'bundle branch block', 'ectopic',
+        'enlarged', 'dengue', 'malaria', 'typhoid', 'widal', 'widal positive',
+        'dengue positive', 'malaria positive', 'hbsag reactive', 'hiv reactive'
     ]
     has_pathology = _has_positive_finding(txt, pathology_terms)
     explicit_normal = any(k in txt for k in [
         'normal study', 'within normal limits', 'unremarkable', 'no significant abnormality',
         'no acute abnormality', 'normal sinus rhythm', 'negative for'
     ]) and not has_pathology
+
+    # Also ignore non-medical documents unless clinical report cues are present alongside qualitative findings
+    if modality == 'blood_test' and has_pathology:
+        clinical_context_cues = [
+            'patient', 'impression', 'finding', 'diagnosis', 'clinical', 'laboratory',
+            'pathology', 'serum', 'blood', 'urine', 'culture', 'antigen', 'antibody',
+            'report', 'hospital', 'dr.', 'uhid', 'sample'
+        ]
+        if not any(c in txt for c in clinical_context_cues):
+            has_pathology = False
 
     if not text.strip() and not has_pathology:
         # Image/document uploaded without readable text — request user confirmation rather than faking Normal
@@ -300,25 +311,28 @@ def detect_report_modality(text: str, filename: str = "", is_radiograph: bool = 
     if is_radiograph:
         scores['xray'] += 8
 
-    # Check filename specifically as high-confidence hint
+    # Check filename specifically using whole-word boundaries so words like 'project' or 'picture' never match 'ct'
     fname_lower = _normalize_medical_tokens(filename)
-    if any(k in fname_lower for k in [
+    def _has_fname_kw(kws):
+        return any(re.search(rf'\b{re.escape(k)}\b', fname_lower) for k in kws)
+
+    if _has_fname_kw([
         'xray', 'x ray', 'cxr', 'radiograph', 'pa view', 'ap view', 'fracture',
         'hand', 'wrist', 'finger', 'thumb', 'palm', 'metacarpal', 'phalanx',
         'humerus', 'radius', 'ulna', 'forearm', 'elbow', 'shoulder', 'clavicle',
         'femur', 'tibia', 'fibula', 'ankle', 'knee', 'foot', 'spine', 'rib', 'skull',
-        'bone', 'break', 'broken', 'ortho'
+        'bone', 'broken', 'ortho'
     ]):
         scores['xray'] += 5
-    if any(k in fname_lower for k in ['mri', 'magnetic resonance', 'brain mri', 'spine mri']):
+    if _has_fname_kw(['mri', 'magnetic resonance', 'brain mri', 'spine mri']):
         scores['mri'] += 5
-    if any(k in fname_lower for k in ['ct', 'ctscan', 'computed tomography', 'cect']):
+    if _has_fname_kw(['ct', 'ctscan', 'ct scan', 'computed tomography', 'cect', 'ncct']):
         scores['ct_scan'] += 5
-    if any(k in fname_lower for k in ['usg', 'ultrasound', 'sonography', 'sonogram', 'abdomen usg']):
+    if _has_fname_kw(['usg', 'ultrasound', 'sonography', 'sonogram', 'abdomen usg']):
         scores['ultrasound'] += 5
-    if any(k in fname_lower for k in ['ecg', 'ekg', 'cardiogram']):
+    if _has_fname_kw(['ecg', 'ekg', 'cardiogram', 'electrocardiogram']):
         scores['ecg'] += 5
-    if any(k in fname_lower for k in ['blood', 'cbc', 'lab', 'lft', 'kft', 'lipid', 'sugar', 'glucose', 'creatinine', 'calcium', 'pathology', 'biochemistry', 'haematology', 'profile', 'test']):
+    if _has_fname_kw(['blood', 'cbc', 'lab', 'lft', 'kft', 'lipid', 'sugar', 'glucose', 'creatinine', 'calcium', 'pathology', 'biochemistry', 'haematology', 'profile', 'blood test']):
         scores['blood_test'] += 5
 
     best_modality = max(scores, key=scores.get)
@@ -1914,6 +1928,113 @@ def build_comprehensive_biomarker_explanation(
 
     # Fallback cleanly to brain/lungs/heart dynamically based on organ match
     organ_data = ORGAN_KNOWLEDGE.get(affected_organ, ORGAN_KNOWLEDGE['heart'])
+    # Direction-aware override for Hypoglycemia so low sugar never shows diabetes sugar-avoidance advice
+    if affected_organ == 'pancreas' and 'hypoglycemia' in (condition_name or '').lower():
+        organ_data = {
+            **organ_data,
+            'mechanism': {
+                'en': 'Your blood test shows low glycemic levels (Hypoglycemia — glucose below the safe physiological floor of 70 mg/dL). Without adequate circulating glucose, brain and muscle cells experience an immediate energy shortage, triggering weakness, dizziness, tremor, and sweating.',
+                'hi': 'आपकी रिपोर्ट में ब्लड शुगर सामान्य सीमा (70 mg/dL) से कम पाई गई है (हाइपोग्लाइसीमिया)। पर्याप्त ग्लूकोज न मिलने से दिमाग और मांसपेशियों को ऊर्जा की कमी होती है, जिससे कमजोरी, चक्कर, पसीना और कंपकंपी हो सकती है।',
+                'mr': 'तुमच्या तपासणीत रक्तातील साखर सुरक्षित मर्यादेपेक्षा (७० mg/dL) कमी आढळली आहे (हायपोग्लायसेमिया). मेंदू व स्नायूंना पुरेशी ऊर्जा न मिळाल्यामुळे चक्कर येणे, थरथर कापणे, घाम येणे व अशक्तपणा जाणवतो.'
+            },
+            'symptoms': {
+                'en': [
+                    'Sudden dizziness, lightheadedness, or feeling faint',
+                    'Shakiness, trembling hands, and sudden cold sweats',
+                    'Rapid heartbeat / palpitations and acute anxiety',
+                    'Intense sudden hunger or blurred vision',
+                    'Difficulty concentrating or sudden fatigue'
+                ],
+                'hi': [
+                    'अचानक चक्कर आना या आंखों के आगे अंधेरा छाना',
+                    'हाथों में कंपकंपी और अचानक ठंडा पसीना आना',
+                    'दिल की धड़कन तेज होना और घबराहट',
+                    'अचानक तेज भूख लगना या धुंधला दिखना',
+                    'ध्यान केंद्रित करने में कठिनाई या अचानक कमजोरी'
+                ],
+                'mr': [
+                    'अचानक चक्कर येणे किंवा डोळ्यांसमोर अंधारी येणे',
+                    'हात थरथरणे आणि अचानक थंड घाम येणे',
+                    'हृदयाचे ठोके वाढणे आणि अस्वस्थ वाटणे',
+                    'अचानक खूप भूक लागणे किंवा धूसर दिसणे',
+                    'एकाग्रता कमी होणे किंवा अचानक गळून गेल्यासारखे वाटणे'
+                ]
+            },
+            'foods_to_eat': {
+                'en': [
+                    'If experiencing acute symptoms (<70 mg/dL): take 15g fast-acting sugar (glucose tablets, half cup fruit juice, 2-3 dates, or 1 tbsp honey) and recheck in 15 minutes',
+                    'Follow up with slow-release complex carbs + protein (whole wheat toast with peanut butter, oats with nuts, dal-roti, or curd)',
+                    'Eat small balanced meals every 3–4 hours rather than skipping breakfast or lunch',
+                    'Keep healthy emergency carbs handy (bananas, dates, roasted chana)'
+                ],
+                'hi': [
+                    'तुरंत राहत (<70 mg/dL लक्षण होने पर): आधा गिलास फलों का जूस, 2-3 खजूर, ग्लूकोज या 1 चम्मच शहद लें और 15 मिनट बाद शुगर जांचें',
+                    'इसके बाद जटिल कार्बोहाइड्रेट और प्रोटीन युक्त भोजन लें (दलिया-दही, दाल-रोटी, मूंगफली या अंडा)',
+                    'हर 3-4 घंटे में थोड़ा-थोड़ा संतुलित भोजन करें और नाश्ता कभी न छोड़ें',
+                    'बाहर जाते समय केला, खजूर या भुना चना साथ रखें'
+                ],
+                'mr': [
+                    'तातडीचे लक्षण (<७० mg/dL) असल्यास: अर्धा कप फळांचा रस, २-३ खजूर, ग्लुकोज किंवा १ चमचा मध घ्या आणि १५ मिनिटांनी पुन्हा तपासा',
+                    'त्यानंतर प्रथिने व पौष्टिक आहार घ्या (डाळ-पोळी, ओट्स, दही-भाकरी किंवा शेंगदाणे)',
+                    'दर ३-४ तासांनी थोडे-थोडे नियमित जेवण करा; सकाळचा नाश्ता अजिबात टाळू नका',
+                    'प्रवासात केळी, खजूर किंवा भाजलेले चणे जवळ ठेवा'
+                ]
+            },
+            'foods_to_avoid': {
+                'en': [
+                    'Skipping meals or prolonged overnight/daytime fasting without medical advice',
+                    'Alcohol consumption on an empty stomach (can trigger dangerous delayed hypoglycemia)',
+                    'Heavy exercise without an energy snack beforehand',
+                    'Unsupervised dose escalation of any diabetes/glucose-lowering medication'
+                ],
+                'hi': [
+                    'बिना डॉक्टर की सलाह के लंबे समय तक भूखे रहना या उपवास करना',
+                    'खाली पेट शराब का सेवन (गंभीर लो शुगर का खतरा)',
+                    'बिना कुछ खाए अचानक भारी व्यायाम करना',
+                    'शुगर कम करने की किसी भी दवा की खुराक खुद से बढ़ाना'
+                ],
+                'mr': [
+                    'दीर्घकाळ उपाशी राहणे किंवा जेवण टाळणे',
+                    'रिकाम्या पोटी मद्यपान करणे (धोकादायक लो शुगर होऊ शकते)',
+                    'काहीही न खाता अचानक तीव्र व्यायाम करणे',
+                    'डॉक्टरांच्या सल्ल्याशिवाय साखर कमी करण्याच्या गोळ्यांचा डोस घेणे'
+                ]
+            },
+            'lifestyle': {
+                'en': [
+                    'Follow the 15-15 Rule during any low dip: 15g fast carbs, wait 15 minutes, then re-test glucose.',
+                    'Maintain regular meal timing every 3–4 hours with fiber + protein.',
+                    'Review any glucose-lowering medications with your physician if fasting dips occur repeatedly.'
+                ],
+                'hi': [
+                    'शुगर कम होने पर 15-15 नियम अपनाएं: 15 ग्राम मीठा/ग्लूकोज लें और 15 मिनट बाद पुनः जांच करें।',
+                    'हर 3-4 घंटे में नियमित व संतुलित आहार लें।',
+                    'बार-बार सुबह शुगर कम हो तो अपनी दवाओं की डॉक्टर से समीक्षा कराएं।'
+                ],
+                'mr': [
+                    'साखर कमी झाल्यास १५-१५ नियम पाळा: १५ ग्रॅम ग्लुकोज घेऊन १५ मिनिटांनी पुन्हा तपासा.',
+                    'दर ३-४ तासांनी नियमित वेळेवर सकस आहार घ्या.',
+                    'वारंवार उपाशीपोटी साखर कमी येत असल्यास डॉक्टरांकडून औषधांची तपासणी करून घ्या.'
+                ]
+            },
+            'doctor_questions': {
+                'en': [
+                    '1. What caused my fasting blood glucose to drop below 70 mg/dL (Hypoglycemia)?',
+                    '2. Could prolonged fasting intervals, diet timing, or medication be triggering these low dips?',
+                    '3. Should I check fasting insulin, cortisol, or repeat a lab glucose test?'
+                ],
+                'hi': [
+                    '1. मेरी फास्टिंग ब्लड शुगर 70 mg/dL से कम (हाइपोग्लाइसीमिया) क्यों आई?',
+                    '2. क्या लंबे समय तक भूखे रहने या किसी दवा के कारण शुगर कम हो रही है?',
+                    '3. क्या मुझे दोबारा ब्लड शुगर या अन्य हार्मोन जांच करानी चाहिए?'
+                ],
+                'mr': [
+                    '1. माझी उपाशीपोटी साखर ७० mg/dL पेक्षा कमी (हायपोग्लायसेमिया) का आली?',
+                    '2. जास्त वेळ उपाशी राहिल्यामुळे किंवा औषधांमुळे साखर कमी होत आहे का?',
+                    '3. मला पुन्हा साखर तपासणी किंवा इतर वैद्यकीय चाचण्या करण्याची गरज आहे का?'
+                ]
+            }
+        }
     organ_display = organ_data['organ_name']
 
     # Build abnormal findings list
@@ -2044,8 +2165,12 @@ def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict
     }
     
     abnormal_parameters = []
-    condition_candidates = []
+    condition_entries = []  # List of (organ, is_critical, label) so condition_name aligns with affected_organ
     high_critical = False
+
+    def _add_condition(organ_tag, label, is_crit=False):
+        if not any(lbl == label for _, _, lbl in condition_entries):
+            condition_entries.append((organ_tag, is_crit, label))
 
     for p in parameters:
         key = p.get('key', '')
@@ -2062,83 +2187,118 @@ def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict
             # Critical threshold checks
             if key == 'platelets' and val < 0.2:  # < 20,000 / cu mm
                 high_critical = True
-                condition_candidates.append('Critical Thrombocytopenia (Risk of spontaneous hemorrhage)')
+                _add_condition('liver', 'Critical Thrombocytopenia (Risk of spontaneous hemorrhage)', True)
                 organ_scores['liver'] += 10
             elif key == 'hemoglobin' and val < 6.5:
                 high_critical = True
-                condition_candidates.append('Severe Life-Threatening Anemia')
+                _add_condition('heart', 'Severe Life-Threatening Anemia', True)
                 organ_scores['heart'] += 10
-            elif key == 'glucose_fasting' and val > 250:
+            elif key in ('glucose_fasting', 'glucose_pp', 'glucose_random') and val < 54:
                 high_critical = True
-                condition_candidates.append('Severe Hyperglycemia / Diabetic Ketoacidosis Risk')
+                _add_condition('pancreas', 'Critical Hypoglycemia (Dangerously Low Blood Sugar)', True)
+                organ_scores['pancreas'] += 10
+            elif key in ('glucose_fasting', 'glucose_pp', 'glucose_random') and val > 250:
+                high_critical = True
+                _add_condition('pancreas', 'Severe Hyperglycemia / Diabetic Ketoacidosis Risk', True)
                 organ_scores['pancreas'] += 10
             elif key == 'creatinine' and val > 3.5:
                 high_critical = True
-                condition_candidates.append('Severe Acute / Chronic Renal Impairment')
+                _add_condition('kidneys', 'Severe Acute / Chronic Renal Impairment', True)
                 organ_scores['kidneys'] += 10
             elif key == 'potassium' and (val >= 6.0 or val < 2.8):
                 high_critical = True
-                condition_candidates.append('Critical Electrolyte Imbalance (Hyperkalemia / Hypokalemia)')
+                _add_condition('kidneys', 'Critical Electrolyte Imbalance (Hyperkalemia / Hypokalemia)', True)
                 organ_scores['kidneys'] += 10
             elif key == 'sodium' and (val < 122 or val > 158):
                 high_critical = True
-                condition_candidates.append('Critical Sodium Imbalance (Severe Hyponatremia / Hypernatremia)')
+                _add_condition('kidneys', 'Critical Sodium Imbalance (Severe Hyponatremia / Hypernatremia)', True)
                 organ_scores['kidneys'] += 10
             elif key == 'troponin' and val > 0.04:
                 high_critical = True
-                condition_candidates.append('Acute Myocardial Injury / Troponin Elevation')
+                _add_condition('heart', 'Acute Myocardial Injury / Troponin Elevation', True)
                 organ_scores['heart'] += 10
             elif key == 'calcium' and val < 7.0:
                 high_critical = True
-                condition_candidates.append('Severe Hypocalcemia / Bone Mineral Crisis')
+                _add_condition('bones', 'Severe Hypocalcemia / Bone Mineral Crisis', True)
                 organ_scores['bones'] += 10
 
-            # Organ-specific conditions
+            # Organ-specific, direction-aware conditions
             if key in ['calcium', 'alkaline_phosphatase', 'vitamin_d', 'phosphorus']:
                 organ_scores['bones'] += 3
-                if 'Bone Mineral Deficiency / Altered Bone Turnover' not in condition_candidates:
-                    condition_candidates.append('Bone Mineral Deficiency / Altered Bone Turnover')
+                cond_lbl = 'Hypercalcemia / Elevated Bone Mineral Turnover' if (key == 'calcium' and status == 'High') else 'Bone Mineral Deficiency / Altered Bone Turnover'
+                _add_condition('bones', cond_lbl)
             elif key in ['glucose_fasting', 'glucose_pp', 'glucose_random', 'hba1c']:
                 organ_scores['pancreas'] += 3
-                if 'Type 2 Diabetes / Glycemic Dysregulation' not in condition_candidates:
-                    condition_candidates.append('Type 2 Diabetes / Glycemic Dysregulation')
+                if status == 'Low' and key != 'hba1c':
+                    _add_condition('pancreas', 'Hypoglycemia (Low Blood Sugar)')
+                else:
+                    _add_condition('pancreas', 'Type 2 Diabetes / Glycemic Dysregulation')
             elif key in ['amylase', 'lipase']:
                 organ_scores['pancreas'] += 4
-                if 'Pancreatic Enzyme Elevation (Pancreatic Stress)' not in condition_candidates:
-                    condition_candidates.append('Pancreatic Enzyme Elevation (Pancreatic Stress)')
+                cond_lbl = 'Low Pancreatic Enzyme Variance' if status == 'Low' else 'Pancreatic Enzyme Elevation (Pancreatic Stress)'
+                _add_condition('pancreas', cond_lbl)
             elif key in ['cholesterol', 'triglycerides', 'ldl', 'hdl', 'vldl', 'homocysteine', 'troponin', 'ckmb', 'd_dimer']:
                 organ_scores['heart'] += 3
-                cond_lbl = 'Coagulation / Thrombotic Marker Elevation (D-Dimer)' if key == 'd_dimer' else 'Hyperlipidemia / Cardiovascular Atheroma Risk'
-                if cond_lbl not in condition_candidates:
-                    condition_candidates.append(cond_lbl)
+                if key == 'd_dimer':
+                    cond_lbl = 'Coagulation / Thrombotic Marker Elevation (D-Dimer)'
+                elif key in ('troponin', 'ckmb') and status == 'High':
+                    cond_lbl = 'Myocardial Injury / Cardiac Enzyme Elevation'
+                elif key == 'hdl' and status == 'Low':
+                    cond_lbl = 'Low HDL Cholesterol (Reduced Cardioprotective Lipid)'
+                else:
+                    cond_lbl = 'Hyperlipidemia / Cardiovascular Atheroma Risk'
+                _add_condition('heart', cond_lbl)
             elif key in ['sgpt', 'sgot', 'bilirubin_total', 'bilirubin_direct', 'total_protein', 'albumin', 'ggt', 'inr']:
                 organ_scores['liver'] += 3
-                if 'Hepatic Dysfunction / Elevated Liver Enzymes' not in condition_candidates:
-                    condition_candidates.append('Hepatic Dysfunction / Elevated Liver Enzymes')
+                if key in ('albumin', 'total_protein') and status == 'Low':
+                    cond_lbl = 'Hypoalbuminemia / Hepatic Synthetic Strain'
+                elif key in ('bilirubin_total', 'bilirubin_direct') and status == 'High':
+                    cond_lbl = 'Hyperbilirubinemia (Jaundice Risk) / Liver Strain'
+                else:
+                    cond_lbl = 'Hepatic Dysfunction / Elevated Liver Enzymes'
+                _add_condition('liver', cond_lbl)
             elif key in ['creatinine', 'blood_urea', 'bun', 'uric_acid', 'egfr', 'sodium', 'potassium', 'chloride']:
                 organ_scores['kidneys'] += 3
-                cond_lbl = 'Electrolyte Imbalance / Renal Regulation Shift' if key in ['sodium', 'potassium', 'chloride'] else 'Renal Biomarker Elevation / Kidney Strain'
-                if cond_lbl not in condition_candidates:
-                    condition_candidates.append(cond_lbl)
-            elif key in ['hemoglobin', 'rbc', 'mcv', 'mch', 'mchc', 'rdw', 'ferritin']:
+                if key in ['sodium', 'potassium', 'chloride']:
+                    cond_lbl = 'Electrolyte Deficiency (Hyponatremia / Hypokalemia)' if status == 'Low' else 'Electrolyte Excess / Renal Balance Shift'
+                elif key == 'uric_acid' and status == 'High':
+                    cond_lbl = 'Hyperuricemia / Gout & Renal Strain'
+                else:
+                    cond_lbl = 'Renal Biomarker Elevation / Kidney Strain'
+                _add_condition('kidneys', cond_lbl)
+            elif key in ['hemoglobin', 'rbc', 'hematocrit', 'mcv', 'mch', 'mchc', 'rdw', 'ferritin']:
                 organ_scores['heart'] += 2
-                if 'Anemia (Nutritional / Microcytic)' not in condition_candidates:
-                    condition_candidates.append('Anemia (Nutritional / Microcytic)')
+                if status == 'High' and key in ('hemoglobin', 'rbc', 'hematocrit', 'ferritin'):
+                    _add_condition('heart', 'Elevated Hemoglobin / Polycythemia Risk')
+                else:
+                    _add_condition('heart', 'Anemia (Nutritional / Microcytic)')
             elif key in ['wbc', 'esr', 'crp', 'neutrophils', 'lymphocytes', 'eosinophils']:
                 organ_scores['lungs'] += 3
-                if 'Inflammatory / Leukocyte Elevation' not in condition_candidates:
-                    condition_candidates.append('Inflammatory / Leukocyte Elevation')
+                cond_lbl = 'Leukopenia / Reduced White Cell Count' if status == 'Low' else 'Inflammatory / Leukocyte Elevation'
+                _add_condition('lungs', cond_lbl)
             elif key in ['tsh', 't3', 't4', 'vitamin_b12']:
                 organ_scores['brain'] += 3
-                if 'Thyroid / Neurological Deficiency' not in condition_candidates:
-                    condition_candidates.append('Thyroid / Neurological Deficiency')
+                if key == 'vitamin_b12' and status == 'Low':
+                    cond_lbl = 'Vitamin B12 Deficiency / Neuropathy Risk'
+                elif (key == 'tsh' and status == 'Low') or (key in ('t3', 't4') and status == 'High'):
+                    cond_lbl = 'Hyperthyroidism (Overactive Thyroid Risk)'
+                elif (key == 'tsh' and status == 'High') or (key in ('t3', 't4') and status == 'Low'):
+                    cond_lbl = 'Hypothyroidism (Underactive Thyroid Risk)'
+                else:
+                    cond_lbl = 'Thyroid / Neurological Imbalance'
+                _add_condition('brain', cond_lbl)
+            elif key == 'platelets':
+                organ_scores['liver'] += 3
+                cond_lbl = 'Thrombocytopenia (Low Platelet Count)' if status == 'Low' else 'Thrombocytosis (Elevated Platelet Count)'
+                _add_condition('liver', cond_lbl)
             else:
                 # Dynamic condition candidate for ANY new/unlisted custom biomarker!
                 if organ in organ_scores:
                     organ_scores[organ] += 3
                 dyn_cond = f"{status} {p.get('name', 'Biomarker')} Variance"
-                if dyn_cond not in condition_candidates:
-                    condition_candidates.append(dyn_cond)
+                _add_condition(organ, dyn_cond)
+
+    condition_candidates = [lbl for _, _, lbl in condition_entries]
 
     # Determine primary affected body part
     abnormal_count = len(abnormal_parameters)
@@ -2149,6 +2309,19 @@ def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict
         affected_organ = parameters[0].get('associated_organ') or 'general'
     else:
         affected_organ = 'general'
+
+    # Ensure primary condition matches affected_organ (critical conditions always take priority)
+    ordered_conditions = []
+    for org_tag, is_crit, lbl in condition_entries:
+        if is_crit and lbl not in ordered_conditions:
+            ordered_conditions.append(lbl)
+    for org_tag, is_crit, lbl in condition_entries:
+        if org_tag == affected_organ and lbl not in ordered_conditions:
+            ordered_conditions.append(lbl)
+    for org_tag, is_crit, lbl in condition_entries:
+        if lbl not in ordered_conditions:
+            ordered_conditions.append(lbl)
+    condition_candidates = ordered_conditions
 
     # Severity decision
     if len(parameters) == 0:
@@ -2172,8 +2345,14 @@ def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict
 
     if len(parameters) == 0:
         condition_name = 'Report Received - Scan Type or Biomarker Entry Required'
+    elif not condition_candidates:
+        condition_name = 'Optimal Baseline Health Profile'
     else:
-        condition_name = condition_candidates[0] if condition_candidates else 'Optimal Baseline Health Profile'
+        secondary_lbl = next(
+            (lbl for org_tag, _, lbl in condition_entries if org_tag != affected_organ and lbl != condition_candidates[0]),
+            None
+        )
+        condition_name = f"{condition_candidates[0]} + {secondary_lbl}" if secondary_lbl else condition_candidates[0]
 
     # Map specialist based on exact affected body part (never blame heart on empty/general docs)
     if len(parameters) == 0 or affected_organ == 'general':

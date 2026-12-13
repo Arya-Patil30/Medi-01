@@ -1091,8 +1091,42 @@ def test_mobile_upload_cors_mimetype_and_error_handling(client):
     assert len(rep['parameters']) >= 2
 
 
+def test_direction_aware_clinical_accuracy_and_non_medical_rejection(client):
+    """Low vs High biomarkers must yield accurate conditions and non-medical noise must not false-positive."""
+    # 1. Hypoglycemia (Low fasting glucose) must NOT be misclassified as Type 2 Diabetes
+    res_hypo = client.post('/api/reports/analyze', json={
+        'title': 'Dr Lal PathLabs Sugar Check',
+        'text': 'Glucose Fasting: 68.00 mg/dL (70.00 - 100.00)\nGlucose (PP): 80.00 mg/dL (70.00 - 140.00)',
+    })
+    assert res_hypo.status_code == 200
+    rep_hypo = res_hypo.get_json()['report']
+    assert rep_hypo['affected_organ'] == 'pancreas'
+    assert 'Hypoglycemia' in rep_hypo['condition_name']
+    assert 'Diabetes' not in rep_hypo['condition_name']
+    avoid_en = " ".join(rep_hypo['analysis']['comprehensive_explanation']['en']['foods_to_avoid']).lower()
+    assert 'refined white sugar' not in avoid_en
 
+    # 2. High Hemoglobin -> Polycythemia (not Anemia); Low TSH -> Hyperthyroidism; Low WBC -> Leukopenia
+    res_hb = client.post('/api/reports/analyze', json={'text': 'Hemoglobin: 19.2 g/dL (12.0 - 16.5)'})
+    assert res_hb.status_code == 200
+    assert 'Polycythemia' in res_hb.get_json()['report']['condition_name']
 
+    res_tsh = client.post('/api/reports/analyze', json={'text': 'TSH: 0.08 uIU/mL (0.45 - 4.5)'})
+    assert res_tsh.status_code == 200
+    assert 'Hyperthyroidism' in res_tsh.get_json()['report']['condition_name']
 
+    res_wbc = client.post('/api/reports/analyze', json={'text': 'Total Leukocyte Count (WBC): 2100 /cumm (4000 - 11000)'})
+    assert res_wbc.status_code == 200
+    assert 'Leukopenia' in res_wbc.get_json()['report']['condition_name']
+
+    # 3. Non-medical software/academic document must not trigger fake biomarkers
+    res_doc = client.post('/api/reports/analyze', json={
+        'title': 'B.Tech CSE Project Report',
+        'text': 'Academic Year : 2025-2026\nRAM : 4 GB\nChapter 1: System Architecture and Block Diagram\nVersion : 2.1',
+    })
+    assert res_doc.status_code == 200
+    rep_doc = res_doc.get_json()['report']
+    assert len(rep_doc['parameters']) == 0
+    assert rep_doc['severity'] == 'Verification Needed'
 
 

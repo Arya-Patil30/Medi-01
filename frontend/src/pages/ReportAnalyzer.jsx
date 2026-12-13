@@ -615,6 +615,35 @@ export default function ReportAnalyzer() {
   const organAbnormalParams = analysisResult?.parameters?.filter(
     p => p.associated_organ === primaryOrgan && p.status !== 'Normal'
   ) || [];
+  const matchesPrimaryReportOrgan = Boolean(
+    analysisResult?.affected_organ && analysisResult.affected_organ === primaryOrgan
+  );
+  const rawDetails = localizedReport?.pathological_details || analysisResult?.pathological_details || [];
+  const organDetails = matchesPrimaryReportOrgan
+    ? rawDetails
+    : rawDetails.filter(d => d.organ && d.organ === primaryOrgan);
+  const reportSeverity = analysisResult?.severity || 'Normal';
+  const reportHasIssue = !['normal', 'verification needed'].includes(reportSeverity.toLowerCase());
+  const organHasIssue = organAbnormalParams.length > 0 || (matchesPrimaryReportOrgan && reportHasIssue) || organDetails.some(d => !d.status || !['normal', 'verification needed'].includes(d.status.toLowerCase()));
+
+  const organSpecificCondition = (() => {
+    if (organAbnormalParams.length > 0 && !matchesPrimaryReportOrgan) {
+      return organAbnormalParams.slice(0, 2).map(p => `${p.status} ${p.name}`).join(' • ');
+    }
+    if (!organHasIssue) {
+      return matchesPrimaryReportOrgan
+        ? (localizedReport?.condition_name || tr('Normal Baseline', 'सामान्य स्थिति', 'सामान्य स्थिती'))
+        : tr('No Abnormalities Detected in This Organ', 'इस अंग में कोई असामान्यता नहीं मिली', 'या अवयवामध्ये कोणतीही समस्या आढळली नाही');
+    }
+    return localizedReport?.condition_name || (organAbnormalParams.length > 0 ? `${organAbnormalParams[0].name}` : tr('Clinical Finding', 'जांच निष्कर्ष', 'तपासणी निष्कर्ष'));
+  })();
+
+  const organSeverity = (() => {
+    if (matchesPrimaryReportOrgan) return reportSeverity;
+    if (organAbnormalParams.length > 0) return organAbnormalParams.length >= 2 ? 'Moderate' : 'Mild';
+    if (organDetails.length > 0) return reportSeverity;
+    return 'Normal';
+  })();
 
   const organNamesMap = {
     bones: { en: 'Skeletal Bones & Joints', hi: 'कंकाल व हड्डियां', mr: 'हाडे व सांगाडा', icon: '🦴' },
@@ -632,16 +661,18 @@ export default function ReportAnalyzer() {
   const activeOrganInfo = organNamesMap[primaryOrgan] || { en: primaryOrgan, hi: primaryOrgan, mr: primaryOrgan, icon: '🫀' };
 
   const activePathologyData = {
-    condition_name: localizedReport?.condition_name || (organAbnormalParams.length > 0 ? `${organAbnormalParams[0].name}` : tr('Clinical Finding', 'जांच निष्कर्ष', 'तपासणी निष्कर्ष')),
+    condition_name: organSpecificCondition,
     affected_organ: primaryOrgan,
-    organ_display: localizedReport?.organ_display || analysisResult?.organ_display,
-    bone_part: analysisResult?.bone_part,
-    severity: analysisResult?.severity || (organAbnormalParams.length > 0 ? 'Moderate' : 'Normal'),
+    organ_display: matchesPrimaryReportOrgan ? (localizedReport?.organ_display || analysisResult?.organ_display) : activeOrganInfo.en,
+    bone_part: matchesPrimaryReportOrgan || primaryOrgan === 'bones' ? analysisResult?.bone_part : null,
+    severity: organSeverity,
     simple_explanation: analysisResult?.simple_explanation || analysisResult?.multilingual_summary,
     specialist_recommended: localizedReport?.specialist_recommended || analysisResult?.specialist_recommended || 'General Physician',
-    primary_finding: localizedReport?.primary_finding || analysisResult?.primary_finding,
+    primary_finding: organHasIssue
+      ? (localizedReport?.primary_finding || analysisResult?.primary_finding)
+      : tr('All evaluated markers in this organ are within healthy reference limits.', 'इस अंग के सभी मापदंड सामान्य सीमा में हैं।', 'या अवयवाचे सर्व घटक सामान्य मर्यादेत आहेत.'),
     parameters: organAbnormalParams,
-    pathological_details: localizedReport?.pathological_details || analysisResult?.pathological_details || []
+    pathological_details: organDetails
   };
 
   // Find all distinct organs with abnormalities in the current report
@@ -1635,26 +1666,34 @@ export default function ReportAnalyzer() {
               <div className="bg-slate-900/90 border border-slate-700/80 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
-                    <span className="px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-400 text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-ping"></span>
-                      {tr('Exact Body Part Localized', 'सटीक प्रभावित अंग चिह्नित', 'प्रभावित अवयव निश्चित केला')}
-                    </span>
+                    {organHasIssue ? (
+                      <span className="px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-400 text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-ping"></span>
+                        {tr('Exact Body Part Localized', 'सटीक प्रभावित अंग चिह्नित', 'प्रभावित अवयव निश्चित केला')}
+                      </span>
+                    ) : (
+                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                        {tr('Healthy Organ View', 'स्वस्थ अंग दृश्य', 'निरोगी अवयव स्थिती')}
+                      </span>
+                    )}
                     <span className="text-xs text-slate-400 font-bold">{tr('3D Medical Twin', '3D मेडिकल मॉडल', '3D वैद्यकीय मॉडेल')}</span>
                   </div>
 
                   <div className="flex items-center gap-2 pt-1">
                     <span className="text-2xl">{activeOrganInfo.icon}</span>
                     <h3 className="text-lg font-black text-white">
-                      {primaryOrgan === 'bones' && (localizedReport?.organ_display || analysisResult.organ_display)
+                      {primaryOrgan === 'bones' && activePathologyData.bone_part && (localizedReport?.organ_display || analysisResult.organ_display)
                         ? `${activeOrganInfo[language] || activeOrganInfo.en} — ${localizedReport?.organ_display || analysisResult.organ_display}`
                         : (activeOrganInfo[language] || activeOrganInfo.en)}
                     </h3>
                     <span className={`text-[10px] px-2 py-0.5 rounded-full font-black uppercase ${
-                      analysisResult.severity === 'Critical' ? 'bg-rose-600 text-white animate-pulse' :
-                      analysisResult.severity === 'Severe' ? 'bg-orange-600 text-white' :
-                      analysisResult.severity === 'Moderate' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600 text-white'
+                      organSeverity === 'Critical' ? 'bg-rose-600 text-white animate-pulse' :
+                      organSeverity === 'Severe' ? 'bg-orange-600 text-white' :
+                      organSeverity === 'Moderate' ? 'bg-amber-500 text-slate-950' :
+                      organSeverity === 'Mild' ? 'bg-sky-600 text-white' : 'bg-emerald-600 text-white'
                     }`}>
-                      {translateTerm(analysisResult.severity || 'Normal', language)}
+                      {translateTerm(organSeverity, language)}
                     </span>
                   </div>
 
@@ -1681,12 +1720,12 @@ export default function ReportAnalyzer() {
                         ))}
                       </div>
                     </div>
-                  ) : Array.isArray(localizedReport?.pathological_details) && localizedReport.pathological_details.length > 0 ? (
+                  ) : organDetails.length > 0 ? (
                     <div className="pt-2 space-y-1.5 max-w-2xl">
                       <p className="text-[11px] uppercase tracking-wider text-amber-300 font-black">
                         {tr(`Clinical Findings in ${activeOrganInfo.en}:`, `${activeOrganInfo.hi} के मुख्य निष्कर्ष:`, `${activeOrganInfo.mr} मधील मुख्य निष्कर्ष:`)}
                       </p>
-                      {localizedReport.pathological_details.map((d, i) => (
+                      {organDetails.map((d, i) => (
                         <p key={i} className="text-xs text-slate-200 leading-relaxed">
                           &bull; <strong className="text-amber-300">{d.region}:</strong> {d.finding}
                         </p>
@@ -1695,7 +1734,7 @@ export default function ReportAnalyzer() {
                   ) : (
                     <p className="text-xs text-emerald-300 font-medium pt-1 max-w-2xl leading-relaxed">
                       <strong>{tr('Status:', 'स्थिति:', 'स्थिती:')} </strong>
-                      {localizedReport?.condition_name || tr('All evaluated parameters in this organ are within normal reference limits.', 'इस अंग के सभी मापदंड सामान्य सीमा में हैं।', 'या अवयवाचे सर्व घटक सामान्य मर्यादेत आहेत.')}
+                      {organSpecificCondition}
                     </p>
                   )}
                 </div>
@@ -1769,12 +1808,22 @@ export default function ReportAnalyzer() {
                   onSelectOrgan={(organ) => setHighlightedOrgan(organ)}
                   onSelectBonePart={(bonePartId, boneDisplay) => {
                     setHighlightedOrgan('bones');
-                    setAnalysisResult((prev) => prev ? ({
-                      ...prev,
-                      bone_part: bonePartId,
-                      organ_display: boneDisplay,
-                      condition_name: `Bone Fracture (${boneDisplay})`
-                    }) : prev);
+                    setAnalysisResult((prev) => {
+                      if (!prev) return prev;
+                      const isBoneReport = prev.modality === 'xray' || prev.affected_organ === 'bones';
+                      return isBoneReport
+                        ? {
+                            ...prev,
+                            bone_part: bonePartId,
+                            organ_display: boneDisplay,
+                            condition_name: `Bone Fracture (${boneDisplay})`
+                          }
+                        : {
+                            ...prev,
+                            bone_part: bonePartId,
+                            organ_display: boneDisplay
+                          };
+                    });
                   }}
                   pathologyData={activePathologyData}
                   onFindDoctor={() => document.getElementById('suggested-doctors-section')?.scrollIntoView({ behavior: 'smooth' })}

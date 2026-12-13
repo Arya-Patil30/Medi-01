@@ -2272,12 +2272,12 @@ export default function Anatomy3DCanvas({
   const effectiveOrgan = highlightedOrgan || selectedOrgan;
   const hasActiveProblem = Boolean(
     pathologyData && (
-      (pathologyData.severity && pathologyData.severity.toLowerCase() !== 'normal') ||
+      (pathologyData.severity && !['normal', 'verification needed'].includes(pathologyData.severity.toLowerCase())) ||
       (Array.isArray(pathologyData.parameters) && pathologyData.parameters.some(p => p.status !== 'Normal'))
     )
   );
   const xrayRibcage = Boolean(
-    layers.organs && effectiveOrgan && effectiveOrgan !== 'bones' && (pathologyData || hasActiveProblem)
+    layers.organs && effectiveOrgan && effectiveOrgan !== 'bones' && hasActiveProblem
   );
 
   // Stethoscope Heartbeat Synthesizer
@@ -2337,7 +2337,7 @@ export default function Anatomy3DCanvas({
     setManualBoneSelection({ part: null, isLeft: false });
   }, [pathologyData?.bone_part, pathologyData?.condition_name, pathologyData?.organ_display]);
 
-  const detectedBonePart = effectiveOrgan === 'bones' ? detectTargetBonePart(pathologyData) : null;
+  const detectedBonePart = effectiveOrgan === 'bones' && hasActiveProblem ? detectTargetBonePart(pathologyData) : null;
   const targetBonePart = effectiveOrgan === 'bones' ? (manualBoneSelection.part || detectedBonePart) : null;
   const boneContextText = `${pathologyData?.condition_name || ''} ${pathologyData?.primary_finding || ''} ${pathologyData?.organ_display || ''}`.toLowerCase();
   const isLeftSide = manualBoneSelection.part ? manualBoneSelection.isLeft : /\bleft\b/.test(boneContextText);
@@ -2412,7 +2412,7 @@ export default function Anatomy3DCanvas({
           <SkeletalMesh
             visible={layers.bones}
             isSelected={effectiveOrgan === 'bones'}
-            showPathology={showPathology}
+            showPathology={showPathology && hasActiveProblem}
             onSelect={onSelectOrgan}
             onSelectBonePart={handleBonePartSelect}
             xrayMode={xrayRibcage}
@@ -2431,7 +2431,7 @@ export default function Anatomy3DCanvas({
                 isHovered={hoveredOrgan === 'brain'}
                 onSelect={onSelectOrgan}
                 onHover={setHoveredOrgan}
-                showPathology={showPathology && effectiveOrgan === 'brain'}
+                showPathology={showPathology && effectiveOrgan === 'brain' && hasActiveProblem}
                 language={language}
               />
               <HeartMesh
@@ -2448,7 +2448,7 @@ export default function Anatomy3DCanvas({
                 isHovered={hoveredOrgan === 'lungs'}
                 onSelect={onSelectOrgan}
                 onHover={setHoveredOrgan}
-                showPathology={showPathology && effectiveOrgan === 'lungs'}
+                showPathology={showPathology && effectiveOrgan === 'lungs' && hasActiveProblem}
                 language={language}
               />
               <LiverMesh
@@ -2456,7 +2456,7 @@ export default function Anatomy3DCanvas({
                 isHovered={hoveredOrgan === 'liver'}
                 onSelect={onSelectOrgan}
                 onHover={setHoveredOrgan}
-                showPathology={showPathology && effectiveOrgan === 'liver'}
+                showPathology={showPathology && effectiveOrgan === 'liver' && hasActiveProblem}
                 language={language}
               />
               <StomachMesh
@@ -2464,7 +2464,7 @@ export default function Anatomy3DCanvas({
                 isHovered={hoveredOrgan === 'stomach'}
                 onSelect={onSelectOrgan}
                 onHover={setHoveredOrgan}
-                showPathology={showPathology && effectiveOrgan === 'stomach'}
+                showPathology={showPathology && effectiveOrgan === 'stomach' && hasActiveProblem}
                 language={language}
               />
               <PancreasMesh
@@ -2472,7 +2472,7 @@ export default function Anatomy3DCanvas({
                 isHovered={hoveredOrgan === 'pancreas'}
                 onSelect={onSelectOrgan}
                 onHover={setHoveredOrgan}
-                showPathology={showPathology && effectiveOrgan === 'pancreas'}
+                showPathology={showPathology && effectiveOrgan === 'pancreas' && hasActiveProblem}
                 language={language}
               />
               <KidneysMesh
@@ -2480,7 +2480,7 @@ export default function Anatomy3DCanvas({
                 isHovered={hoveredOrgan === 'kidneys'}
                 onSelect={onSelectOrgan}
                 onHover={setHoveredOrgan}
-                showPathology={showPathology && effectiveOrgan === 'kidneys'}
+                showPathology={showPathology && effectiveOrgan === 'kidneys' && hasActiveProblem}
                 language={language}
               />
               <IntestinesMesh
@@ -2488,7 +2488,7 @@ export default function Anatomy3DCanvas({
                 isHovered={hoveredOrgan === 'intestines'}
                 onSelect={onSelectOrgan}
                 onHover={setHoveredOrgan}
-                showPathology={showPathology && effectiveOrgan === 'intestines'}
+                showPathology={showPathology && effectiveOrgan === 'intestines' && hasActiveProblem}
                 language={language}
               />
             </>
@@ -2652,17 +2652,29 @@ export default function Anatomy3DCanvas({
       </div>
 
       {/* Active Target Callout Pill (React DOM overlay for zero portal unmount bugs) */}
-      {showPathology && ((effectiveOrgan === 'bones' && targetBonePart && targetBonePart !== 'general') || (effectiveOrgan === 'heart' && hasActiveProblem)) && (
-        <div className="absolute top-28 left-4 z-10 pointer-events-none select-none bg-rose-950/95 border border-rose-400/80 text-white px-3 py-1.5 rounded-xl shadow-xl text-xs font-black flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-rose-400 animate-ping" />
-          <span>
+      {showPathology && hasActiveProblem && effectiveOrgan && (effectiveOrgan !== 'bones' || (targetBonePart && targetBonePart !== 'general')) && (
+        <div className="absolute top-28 left-4 z-10 pointer-events-none select-none bg-rose-950/95 border border-rose-400/80 text-white px-3 py-1.5 rounded-xl shadow-xl text-xs font-black flex items-center gap-2 max-w-[calc(100%-2rem)]">
+          <span className="w-2 h-2 rounded-full bg-rose-400 animate-ping shrink-0" />
+          <span className="truncate">
             {effectiveOrgan === 'bones'
               ? `${tr('🦴 Fracture Localized:', '🦴 फ्रैक्चर चिह्नित:', '🦴 फ्रॅक्चर निश्चित केले:')} ${(() => {
                   const found = BONE_REGION_OPTIONS.find(o => o.id === targetBonePart);
                   if (!found) return targetBonePart;
                   return language === 'hi' ? found.display_hi : language === 'mr' ? found.display_mr : found.display;
                 })()}${isLeftSide ? tr(' (Left)', ' (बायां)', ' (डावा)') : ''}`
-              : `${tr('❤️ Heart Issue Localized', '❤️ हृदय समस्या चिह्नित', '❤️ हृदय समस्या निश्चित')} (${pathologyData?.condition_name || tr('Abnormal Finding', 'असामान्य निष्कर्ष', 'असामान्य तपासणी')})`}
+              : (() => {
+                  const organIssueTitle = {
+                    heart: tr('❤️ Heart Issue Localized', '❤️ हृदय समस्या चिह्नित', '❤️ हृदय समस्या निश्चित'),
+                    brain: tr('🧠 Brain / Neuro Issue Localized', '🧠 मस्तिष्क समस्या चिह्नित', '🧠 मेंदू समस्या निश्चित'),
+                    lungs: tr('🫁 Lung / Respiratory Issue Localized', '🫁 फेफड़े समस्या चिह्नित', '🫁 फुफ्फुस समस्या निश्चित'),
+                    liver: tr('🟤 Liver Issue Localized', '🟤 लिवर समस्या चिह्नित', '🟤 यकृत समस्या निश्चित'),
+                    stomach: tr('🟢 Stomach Issue Localized', '🟢 आमाशय समस्या चिह्नित', '🟢 जठर समस्या निश्चित'),
+                    pancreas: tr('🩸 Pancreas / Sugar Issue Localized', '🩸 पैंक्रियाज / शुगर समस्या', '🩸 स्वादुपिंड / साखर समस्या'),
+                    kidneys: tr('🟣 Kidney Issue Localized', '🟣 किडनी समस्या चिह्नित', '🟣 किडनी समस्या निश्चित'),
+                    intestines: tr('🪱 Intestinal Issue Localized', '🪱 आंत समस्या चिह्नित', '🪱 आतडी समस्या निश्चित'),
+                  }[effectiveOrgan] || tr('🩺 Issue Localized', '🩺 समस्या चिह्नित', '🩺 समस्या निश्चित');
+                  return `${organIssueTitle} (${pathologyData?.condition_name || tr('Abnormal Finding', 'असामान्य निष्कर्ष', 'असामान्य तपासणी')})`;
+                })()}
           </span>
         </div>
       )}
@@ -2774,9 +2786,9 @@ export default function Anatomy3DCanvas({
         <div className="absolute bottom-14 left-4 right-4 flex flex-col items-center gap-1.5 z-10 pointer-events-none">
           <div className="pointer-events-auto bg-slate-950/90 backdrop-blur-md px-3 py-2 rounded-2xl border border-rose-500/40 shadow-2xl max-w-full flex flex-wrap items-center justify-center gap-1.5">
             <span className="text-[10px] uppercase font-black tracking-wider text-rose-300 px-1.5">
-              {targetBonePart && targetBonePart !== 'general'
+              {hasActiveProblem && targetBonePart && targetBonePart !== 'general'
                 ? tr('Fractured Bone:', 'फ्रैक्चर वाली हड्डी:', 'फ्रॅक्चर झालेले हाड:')
-                : tr('Select Injured Bone to Highlight:', 'चोट वाली हड्डी चुनें:', 'दुखापत झालेले हाड निवडा:')}
+                : tr('Inspect Skeleton / Select Bone:', 'कंकाल / हड्डी चुनें:', 'हाड निवडा व पहा:')}
             </span>
             {BONE_REGION_OPTIONS.map(opt => {
               const active = targetBonePart === opt.id;

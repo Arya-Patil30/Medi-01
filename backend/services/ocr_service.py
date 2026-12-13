@@ -1323,9 +1323,9 @@ def extract_text_from_file(file_path):
                 return result_text
 
             # For scanned PDFs, extract and downscale page images for fast OCR
+            page_texts = []
             if RAPID_OCR_AVAILABLE:
                 ocr = get_rapid_ocr_engine()
-                page_texts = []
                 for page in reader.pages:
                     for img_file in page.images:
                         opt_data = optimize_image_for_fast_ocr(img_file.data, max_dimension=1350)
@@ -1338,7 +1338,17 @@ def extract_text_from_file(file_path):
                             else:
                                 raw_lines = [item[1] for item in res if len(item) > 1 and item[1]]
                                 page_texts.append("\n".join(raw_lines))
-                extracted_text = "\n\n".join(page_texts)
+            if not page_texts and PYTESSERACT_AVAILABLE:
+                for page in reader.pages:
+                    for img_file in page.images:
+                        try:
+                            with Image.open(io.BytesIO(img_file.data)) as pdf_img:
+                                ptxt = pytesseract.image_to_string(pdf_img.convert('L'))
+                                if ptxt and ptxt.strip():
+                                    page_texts.append(ptxt.strip())
+                        except Exception:
+                            pass
+            extracted_text = "\n\n".join(page_texts)
         except Exception as e:
             extracted_text = f"Error reading PDF: {str(e)}"
 
@@ -1360,11 +1370,13 @@ def extract_text_from_file(file_path):
             except Exception:
                 extracted_text = ""
 
-        # Fallback to PyTesseract if RapidOCR was empty
+        # Fallback to PyTesseract if RapidOCR was empty (with grayscale contrast normalization)
         if not extracted_text.strip() and PYTESSERACT_AVAILABLE:
             try:
-                img = Image.open(file_path)
-                extracted_text = pytesseract.image_to_string(img)
+                from PIL import ImageOps
+                with Image.open(file_path) as img:
+                    gray = ImageOps.autocontrast(img.convert('L'))
+                    extracted_text = pytesseract.image_to_string(gray)
             except Exception:
                 pass
 
@@ -1860,11 +1872,23 @@ def parse_medical_report_text(raw_text, manual_data=None):
         'shop no', 'road', 'cin:', 'desirable', 'borderline', 'very high', 'near optimal',
         'optimal', 'pre-diabetes', 'prediabetes', 'impaired', 'hyperhomocysteinemia',
         'mild ', 'moderate ', 'severe ', 'insufficiency', 'deficiency', 'sufficiency', 'toxicity',
-        'differential', 'diferential'
+        'differential', 'diferential',
+        # Non-medical academic, software, hardware, and billing terms
+        'academic', 'semester', 'chapter', 'figure', 'fig.', 'table', 'version', 'module',
+        'phase', 'college', 'institute', 'university', 'department', 'project', 'roll no',
+        'seat no', 'prn', 'ram', 'rom', 'cpu', 'gpu', 'ssd', 'hdd', 'port', 'http', 'https',
+        'isbn', 'issn', 'serial', 'invoice', 'receipt', 'amount', 'discount', 'price', 'gst',
+        'subtotal', 'copyright', 'license', 'abstract', 'introduction', 'conclusion',
+        'methodology', 'architecture', 'references', 'b.tech', 'b.e.', 'm.tech'
     )
     SKIP_LABEL_EXACT = {
         'normal', 'high', 'low', 'abnormal', 'borderline', 'desirable', 'optimal', 'diabetes',
-        'pre-diabetes', 'prediabetes', 'male', 'female', 'yrs', 'years', 'reg', 'reg.no', 'age', 'sex'
+        'pre-diabetes', 'prediabetes', 'male', 'female', 'yrs', 'years', 'reg', 'reg.no', 'age', 'sex',
+        'ram', 'rom', 'cpu', 'gpu', 'ssd', 'hdd', 'step', 'part', 'unit', 'item', 'code', 'year'
+    }
+    NON_MEDICAL_UNITS = {
+        'gb', 'mb', 'kb', 'tb', 'ghz', 'mhz', 'hz', 'px', 'dpi', 'fps', 'rs', 'inr', 'usd',
+        'yrs', 'year', 'years', 'ver', 'v', 'sec', 'mins', 'min', 'hrs', 'hr', 'km', 'cm', 'mm'
     }
     for i, line in enumerate(lines):
         if i in matched_line_indices:
@@ -1902,10 +1926,15 @@ def parse_medical_report_text(raw_text, manual_data=None):
         dunit = (row_m.group(3) or '').strip()
         if re.match(r'^[\d\.\-\–/]+$', dunit):
             dunit = ''
+        if dunit.lower() in NON_MEDICAL_UNITS:
+            continue
         tail_lower = (row_m.group(4) or '').lower()
         lo_ref, hi_ref, unit_hint = _extract_line_reference_bounds(f"{row_m.group(3) or ''} {tail_lower}")
         if not dunit and unit_hint:
             dunit = unit_hint
+        # Reject four-digit calendar year ranges (e.g., 2024 - 2026) mistaken for lab reference intervals
+        if hi_ref is not None and hi_ref >= 1900 and not unit_hint:
+            lo_ref, hi_ref = None, None
 
         exp_status = None
         if re.search(r'\b(high|elevated)\b|\(h\)', tail_lower):
@@ -1917,8 +1946,8 @@ def parse_medical_report_text(raw_text, manual_data=None):
         elif re.search(r'\bnormal\b', tail_lower):
             exp_status = 'Normal'
 
-        # Only add unlisted parameters when we have a unit, reference bounds, or status/delimiter so prose numbers aren't misread
-        if not (dunit or (lo_ref is not None and hi_ref is not None) or exp_status or ':' in line or '=' in line):
+        # Require a clinical unit, validated biological reference bounds, or an explicit clinical status flag
+        if not (dunit or (lo_ref is not None and hi_ref is not None) or exp_status):
             continue
 
         organ, cat = _infer_organ_for_custom_test(raw_name)
