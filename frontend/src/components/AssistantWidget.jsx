@@ -7,6 +7,12 @@ import { Link } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { apiUrl } from '../utils/api';
+import {
+  getRecognitionLangCandidates,
+  preloadSpeechVoices,
+  speakMultilingualText,
+  stopSpeechPlayback
+} from '../utils/voiceSpeech';
 
 function buildWelcomeText(language) {
   if (language === 'hi') {
@@ -31,20 +37,6 @@ function buildWelcomeText(language) {
     "• Get help booking doctors, understanding lab reports, 3D anatomy, or govt schemes.\n" +
     "Tap the 🎙️ microphone below to talk with voice!"
   );
-}
-
-function getSpeechLang(language) {
-  if (language === 'mr') return 'mr-IN';
-  if (language === 'hi') return 'hi-IN';
-  return 'en-IN';
-}
-
-function sanitizeForSpeech(text) {
-  return (text || '')
-    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '')
-    .replace(/[*#_`•]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
 }
 
 function FormattedMessageText({ text }) {
@@ -78,10 +70,11 @@ export default function AssistantWidget() {
 
   const messagesEndRef = useRef(null);
   const recognitionRef = useRef(null);
+  const transcriptBufferRef = useRef('');
   const { language, t, tr } = useLanguage();
   const { user } = useAuth();
 
-  // Initialize or keep single welcome message synced with selected language
+  // Sync initial welcome greeting when language changes before chat starts
   useEffect(() => {
     const welcomeText = buildWelcomeText(language);
     setMessages((prev) => {
@@ -104,74 +97,184 @@ export default function AssistantWidget() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isOpen, liveTranscript]);
 
-  // Cleanup recognition & TTS on unmount or close
+  // Preload OS speech synthesis voices & clean up on unmount
   useEffect(() => {
+    const unsubscribeVoices = preloadSpeechVoices();
     return () => {
+      unsubscribeVoices();
       try {
         recognitionRef.current?.stop();
       } catch {}
-      if (typeof window !== 'undefined' && window.speechSynthesis) {
-        window.speechSynthesis.cancel();
-      }
+      stopSpeechPlayback();
     };
   }, []);
 
   const stopSpeaking = () => {
-    if (typeof window !== 'undefined' && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
+    stopSpeechPlayback();
     setIsSpeaking(false);
     setSpeakingMsgId(null);
   };
 
   const speakText = (text, msgId = null) => {
-    if (typeof window === 'undefined' || !window.speechSynthesis || !text) return;
-    window.speechSynthesis.cancel();
-
-    const cleanText = sanitizeForSpeech(text);
-    if (!cleanText) return;
-
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    const targetLang = getSpeechLang(language);
-    utterance.lang = targetLang;
-    utterance.rate = 0.96;
-
-    const voices = window.speechSynthesis.getVoices() || [];
-    if (voices.length > 0) {
-      const exactMatch = voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase());
-      const prefixMatch = voices.find((v) => v.lang.toLowerCase().startsWith(language.toLowerCase()));
-      // Marathi uses Devanagari; hi-IN voice is a much clearer fallback than English if mr-IN is absent
-      const devanagariFallback = language === 'mr'
-        ? voices.find((v) => v.lang.toLowerCase().startsWith('hi'))
-        : null;
-      const chosen = exactMatch || prefixMatch || devanagariFallback;
-      if (chosen) utterance.voice = chosen;
+    if (!text) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setVoiceError(tr(
+        "Voice playback is not supported in this browser.",
+        "इस ब्राउज़र में वॉइस प्लेबैक उपलब्ध नहीं है।",
+        "या ब्राउझरमध्ये आवाज ऐकण्याची सुविधा उपलब्ध नाही."
+      ));
+      return;
     }
 
-    utterance.onstart = () => {
-      setIsSpeaking(true);
-      setSpeakingMsgId(msgId);
-    };
-    utterance.onend = () => {
-      setIsSpeaking(false);
-      setSpeakingMsgId(null);
-    };
-    utterance.onerror = () => {
-      setIsSpeaking(false);
-      setSpeakingMsgId(null);
-    };
-
-    window.speechSynthesis.speak(utterance);
+    speakMultilingualText(text, language, {
+      onStart: () => {
+        setIsSpeaking(true);
+        setSpeakingMsgId(msgId);
+      },
+      onEnd: () => {
+        setIsSpeaking(false);
+        setSpeakingMsgId(null);
+      },
+      onError: (errCode) => {
+        setIsSpeaking(false);
+        setSpeakingMsgId(null);
+        if (errCode === 'not-allowed') {
+          setVoiceError(tr(
+            "Audio playback blocked by browser. Tap 'Listen' directly to play audio.",
+            "ब्राउज़र ने ऑडियो रोका है। सुनने के लिए 'सुनें' बटन दबाएं।",
+            "ब्राउझरने आवाज थांबवली आहे. ऐकण्यासाठी 'ऐका' बटण दाबा."
+          ));
+        } else if (errCode === 'no_voices') {
+          setVoiceError(tr(
+            "No system speech voices detected in this browser window. Open in Google Chrome / Edge desktop for voice playback.",
+            "इस ब्राउज़र में सिस्टम वॉइस उपलब्ध नहीं है। वॉइस सुनने के लिए डेस्कटॉप Chrome / Edge में खोलें।",
+            "या ब्राउझरमध्ये सिस्टम आवाज उपलब्ध नाहीत. आवाज ऐकण्यासाठी Chrome किंवा Edge डेस्कटॉप वापरा."
+          ));
+        } else if (errCode !== 'canceled' && errCode !== 'interrupted') {
+          setVoiceError(tr(
+            "Browser speech voice unavailable for this language. Please check OS/browser sound settings.",
+            "इस भाषा के लिए ब्राउज़र वॉइस उपलब्ध नहीं है। कृपया ब्राउज़र/सिस्टम साउंड जांचें।",
+            "या भाषेसाठी ब्राउझरमधील आवाज सेवा उपलब्ध नाही. कृपया सिस्टम ध्वनी तपासा."
+          ));
+        }
+      }
+    });
   };
 
-  // Speech Recognition (Web Speech API)
-  const handleToggleVoice = () => {
+  const mapSpeechError = (errCode) => {
+    switch (errCode) {
+      case 'not-allowed':
+      case 'service-not-allowed':
+        return tr(
+          "Microphone access blocked. Allow mic permission in your browser's address bar and retry.",
+          "माइक्रोफ़ोन अनुमति बंद है। ब्राउज़र के एड्रेस बार में माइक की अनुमति दें और फिर प्रयास करें।",
+          "मायक्रोफोन परवानगी बंद आहे. ब्राउझरच्या अ‍ॅड्रेस बारमधून माइकला परवानगी द्या."
+        );
+      case 'audio-capture':
+        return tr(
+          "No microphone detected. Connect/enable a microphone in system settings.",
+          "कोई माइक्रोफ़ोन नहीं मिला। कृपया अपना माइक कनेक्ट व चालू करें।",
+          "कोणताही मायक्रोफोन आढळला नाही. कृपया माइक जोडलेला आणि सुरू असल्याची खात्री करा."
+        );
+      case 'network':
+        return tr(
+          "Voice recognition requires Google Chrome / Edge online speech access. You can type or tap a quick symptom below.",
+          "वॉइस इनपुट के लिए Chrome / Edge ऑनलाइन स्पीच सेवा आवश्यक है। आप नीचे लक्षण टाइप या चुन सकते हैं।",
+          "आवाज ओळखण्यासाठी Chrome / Edge मधील ऑनलाइन स्पीच सेवा आवश्यक आहे. तुम्ही खाली टाइप करूनही विचारू शकता."
+        );
+      case 'no-speech':
+        return tr(
+          "No voice heard. Tap the mic button and speak clearly near your microphone.",
+          "आवाज सुनाई नहीं दी। माइक दबाएं और स्पष्ट बोलें।",
+          "आवाज ऐकू आला नाही. माइक दाबून स्पष्टपणे बोला."
+        );
+      default:
+        return tr(
+          "Could not start voice input in this browser window. Please use Chrome/Edge or type below.",
+          "इस ब्राउज़र में वॉइस इनपुट शुरू नहीं हो सका। कृपया Chrome/Edge उपयोग करें या टाइप करें।",
+          "या ब्राउझरमध्ये आवाज इनपुट सुरू होऊ शकले नाही. कृपया Chrome/Edge वापरा किंवा खाली टाइप करा."
+        );
+    }
+  };
+
+  const startRecognitionAttempt = (langCandidates, index = 0) => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition || index >= langCandidates.length) {
+      setIsListening(false);
+      setLiveTranscript('');
+      setVoiceError(mapSpeechError('language-not-supported'));
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognitionRef.current = recognition;
+    recognition.lang = langCandidates[index];
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+
+    let finalTranscript = '';
+    let retryingFallbackLang = false;
+    transcriptBufferRef.current = '';
+
+    recognition.onstart = () => {
+      setIsListening(true);
+    };
+
+    recognition.onresult = (event) => {
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const piece = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalTranscript += ` ${piece}`;
+        } else {
+          interim += ` ${piece}`;
+        }
+      }
+      const combined = (finalTranscript.trim() || interim.trim()).trim();
+      transcriptBufferRef.current = combined;
+      setLiveTranscript(combined);
+      setInputText(combined);
+    };
+
+    recognition.onerror = (event) => {
+      const errCode = event?.error || 'aborted';
+      // Retry next language candidate (e.g. mr-IN -> hi-IN -> en-IN) if browser lacks Marathi recognizer
+      if (errCode === 'language-not-supported' && index + 1 < langCandidates.length) {
+        retryingFallbackLang = true;
+        startRecognitionAttempt(langCandidates, index + 1);
+        return;
+      }
+      setIsListening(false);
+      setLiveTranscript('');
+      if (errCode !== 'aborted' || !transcriptBufferRef.current) {
+        setVoiceError(mapSpeechError(errCode));
+      }
+    };
+
+    recognition.onend = () => {
+      if (retryingFallbackLang) return;
+      setIsListening(false);
+      setLiveTranscript('');
+      const captured = (finalTranscript.trim() || transcriptBufferRef.current).trim();
+      transcriptBufferRef.current = '';
+      if (captured) {
+        setInputText(captured);
+        handleSend(captured, { fromVoice: true });
+      }
+    };
+
+    recognition.start();
+  };
+
+  // Speech Recognition (Web Speech API + pre-permission mic prompt)
+  const handleToggleVoice = async () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
       setVoiceError(tr(
-        "Voice input is not supported in this browser. Please use Chrome or Edge.",
-        "इस ब्राउज़र में वॉइस इनपुट समर्थित नहीं है। कृपया Chrome या Edge का उपयोग करें।",
-        "या ब्राउझरमध्ये आवाज ओळख सेवा उपलब्ध नाही. कृपया Chrome किंवा Edge वापरा."
+        "Voice input is not supported in this browser. Please open in Google Chrome or Microsoft Edge.",
+        "इस ब्राउज़र में वॉइस इनपुट समर्थित नहीं है। कृपया Google Chrome या Microsoft Edge खोलें।",
+        "या ब्राउझरमध्ये आवाज ओळख उपलब्ध नाही. कृपया Google Chrome किंवा Microsoft Edge वापरा."
       ));
       return;
     }
@@ -189,67 +292,50 @@ export default function AssistantWidget() {
     setVoiceError('');
     setLiveTranscript('');
 
+    // Ensure browser prompts/validates microphone access cleanly before SpeechRecognition starts
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((track) => track.stop());
+      } catch (permErr) {
+        const name = permErr?.name || '';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+          setVoiceError(mapSpeechError('not-allowed'));
+        } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          setVoiceError(mapSpeechError('audio-capture'));
+        } else {
+          setVoiceError(mapSpeechError('aborted'));
+        }
+        return;
+      }
+    }
+
     try {
-      const recognition = new SpeechRecognition();
-      recognitionRef.current = recognition;
-      recognition.lang = getSpeechLang(language);
-      recognition.continuous = false;
-      recognition.interimResults = true;
-
-      let finalTranscript = '';
-
-      recognition.onstart = () => setIsListening(true);
-
-      recognition.onresult = (event) => {
-        let interim = '';
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
-          const piece = event.results[i][0].transcript;
-          if (event.results[i].isFinal) {
-            finalTranscript += piece;
-          } else {
-            interim += piece;
-          }
-        }
-        const combined = (finalTranscript || interim).trim();
-        setLiveTranscript(combined);
-        setInputText(combined);
-      };
-
-      recognition.onerror = (event) => {
-        setIsListening(false);
-        setLiveTranscript('');
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          setVoiceError(tr(
-            "Microphone access blocked. Please allow mic permission in your browser.",
-            "माइक्रोफ़ोन अनुमति बंद है। कृपया ब्राउज़र में माइक की अनुमति दें।",
-            "मायक्रोफोन परवानगी नाकारली आहे. कृपया ब्राउझरमध्ये माइकला परवानगी द्या."
-          ));
-        } else if (event.error === 'no-speech') {
-          setVoiceError(tr(
-            "No voice detected. Tap the mic and speak clearly near your microphone.",
-            "कोई आवाज सुनाई नहीं दी। माइक दबाएं और स्पष्ट बोलें।",
-            "आवाज ऐकू आला नाही. माइक दाबून स्पष्टपणे बोला."
-          ));
-        }
-      };
-
-      recognition.onend = () => {
-        setIsListening(false);
-        setLiveTranscript('');
-        const textToSubmit = finalTranscript.trim();
-        if (textToSubmit) {
-          setInputText(textToSubmit);
-          handleSend(textToSubmit, { fromVoice: true });
-        }
-      };
-
-      recognition.start();
+      const candidates = getRecognitionLangCandidates(language);
+      startRecognitionAttempt(candidates, 0);
     } catch (err) {
       console.error(err);
       setIsListening(false);
       setLiveTranscript('');
+      setVoiceError(mapSpeechError('aborted'));
     }
   };
+
+  // Allow PatientDashboard or any page to open the voice assistant programmatically
+  const toggleVoiceRef = useRef(handleToggleVoice);
+  toggleVoiceRef.current = handleToggleVoice;
+  useEffect(() => {
+    const onOpenAssistant = (event) => {
+      setIsOpen(true);
+      if (event?.detail?.startVoice) {
+        setTimeout(() => {
+          toggleVoiceRef.current?.();
+        }, 180);
+      }
+    };
+    window.addEventListener('medikiosk:open-assistant', onOpenAssistant);
+    return () => window.removeEventListener('medikiosk:open-assistant', onOpenAssistant);
+  }, []);
 
   const handleSend = async (overrideText, options = {}) => {
     const textToSend = (overrideText || inputText || '').trim();
@@ -617,9 +703,9 @@ export default function AssistantWidget() {
           )}
 
           {voiceError && !isListening && (
-            <div className="px-3 py-1.5 bg-amber-50 border-t border-amber-200 text-[11px] text-amber-800 flex items-center justify-between">
-              <span>{voiceError}</span>
-              <button type="button" onClick={() => setVoiceError('')} className="ml-2 font-bold">✕</button>
+            <div className="px-3 py-1.5 bg-amber-50 border-t border-amber-200 text-[11px] text-amber-800 flex items-center justify-between gap-2">
+              <span className="leading-snug">{voiceError}</span>
+              <button type="button" onClick={() => setVoiceError('')} className="ml-2 font-bold shrink-0">✕</button>
             </div>
           )}
 

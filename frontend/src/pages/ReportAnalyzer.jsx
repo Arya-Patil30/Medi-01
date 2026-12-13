@@ -11,6 +11,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { translateTerm, localizeReport, localizeDoctor, localizeName } from '../utils/localizeContent';
 import { apiUrl } from '../utils/api';
+import { speakMultilingualText, stopSpeechPlayback } from '../utils/voiceSpeech';
 import { uploadFileToStorage, db } from '../firebase';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import MedicalRecord3DVisualizer, { getRecommendedProcedure } from '../components/MedicalRecord3DVisualizer';
@@ -479,7 +480,7 @@ export default function ReportAnalyzer() {
     if (!('speechSynthesis' in window)) return;
 
     if (isSpeaking) {
-      window.speechSynthesis.cancel();
+      stopSpeechPlayback();
       setIsSpeaking(false);
       return;
     }
@@ -496,22 +497,13 @@ export default function ReportAnalyzer() {
       summaryText = analysisResult?.multilingual_summary?.[language] || analysisResult?.multilingual_summary?.en || '';
     }
 
-    // Clean up markdown formatting for speech synthesis
-    summaryText = summaryText.replace(/[#*`•_]/g, '').trim();
+    if (!summaryText.trim()) return;
 
-    if (!summaryText) return;
-
-    const utterance = new SpeechSynthesisUtterance(summaryText);
-    if (language === 'hi') utterance.lang = 'hi-IN';
-    else if (language === 'mr') utterance.lang = 'mr-IN';
-    else utterance.lang = 'en-US';
-
-    utterance.rate = 0.95;
-    utterance.onend = () => setIsSpeaking(false);
-    utterance.onerror = () => setIsSpeaking(false);
-
-    window.speechSynthesis.speak(utterance);
-    setIsSpeaking(true);
+    speakMultilingualText(summaryText, language, {
+      onStart: () => setIsSpeaking(true),
+      onEnd: () => setIsSpeaking(false),
+      onError: () => setIsSpeaking(false),
+    });
   };
 
   // Compute overall Health Index Score (0 - 100) accounting for severity on imaging/clinical scans

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
   Calendar, FileText, User, HeartPulse, Clock, AlertTriangle,
-  MapPin, CheckCircle, XCircle, Edit3, Shield, Phone, Sparkles, Plus
+  MapPin, CheckCircle, XCircle, Edit3, Shield, Phone, Sparkles, Plus, Mic
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -150,7 +150,15 @@ export default function PatientDashboard() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('medikiosk:open-assistant', { detail: { startVoice: true } }))}
+              className="flex items-center gap-1.5 px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-white rounded-xl text-xs font-bold shadow-md transition-colors"
+            >
+              <Mic className="w-3.5 h-3.5" />
+              <span>{tr('Voice Assistant', 'वॉइस सहायक', 'व्हॉइस सहाय्यक')}</span>
+            </button>
             <button
               onClick={() => setEditModalOpen(true)}
               className="flex items-center gap-1.5 px-4 py-2 bg-white/10 hover:bg-white/20 text-white border border-white/20 rounded-xl text-xs font-bold transition-colors"

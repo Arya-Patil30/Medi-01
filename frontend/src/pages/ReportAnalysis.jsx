@@ -9,6 +9,7 @@ import {
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { apiUrl } from '../utils/api';
+import { speakMultilingualText, stopSpeechPlayback } from '../utils/voiceSpeech';
 
 export default function ReportAnalysis() {
   const location = useLocation();
@@ -94,7 +95,7 @@ export default function ReportAnalysis() {
     }
 
     if (isSpeaking) {
-      window.speechSynthesis.cancel();
+      stopSpeechPlayback();
       setIsSpeaking(false);
       return;
     }
@@ -109,17 +110,11 @@ export default function ReportAnalysis() {
       textToSpeak = report.summary || 'Medical analysis report ready.';
     }
 
-    const utterance = new SpeechSynthesisUtterance(textToSpeak);
-    if (language === 'hi') utterance.lang = 'hi-IN';
-    else if (language === 'mr') utterance.lang = 'mr-IN';
-    else utterance.lang = 'en-US';
-
-    utterance.rate = 0.95;
-    utterance.onend = () => setIsSpeaking(false);
-    utterance.onerror = () => setIsSpeaking(false);
-
-    window.speechSynthesis.speak(utterance);
-    setIsSpeaking(true);
+    speakMultilingualText(textToSpeak, language, {
+      onStart: () => setIsSpeaking(true),
+      onEnd: () => setIsSpeaking(false),
+      onError: () => setIsSpeaking(false),
+    });
   };
 
   if (loading) {
