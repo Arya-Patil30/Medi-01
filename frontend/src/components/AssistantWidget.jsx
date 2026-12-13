@@ -78,7 +78,10 @@ export default function AssistantWidget() {
   const recognitionRef = useRef(null);
   const wavRecorderRef = useRef(null);
   const wavIntervalRef = useRef(null);
-  const speechBlockedRef = useRef(false);
+  const speechBlockedRef = useRef(
+    (typeof navigator !== 'undefined' && /\b(Electron|wv)\b/i.test(navigator.userAgent)) ||
+    (typeof localStorage !== 'undefined' && localStorage.getItem('medikiosk_prefer_wav') === '1')
+  );
   const transcriptBufferRef = useRef('');
   const silenceTimerRef = useRef(null);
   const noInputTimerRef = useRef(null);
@@ -235,7 +238,7 @@ export default function AssistantWidget() {
       setVoiceError(mapSpeechError('no-speech'));
       return;
     }
-    if (peak < 0.0015) {
+    if (peak < 0.0003) {
       setVoiceError(tr(
         "Microphone captured 0% audio. Check that your mic is unmuted and selected in Windows / browser settings.",
         "माइक्रोफ़ोन से कोई आवाज़ (0%) नहीं आई। कृपया Windows / ब्राउज़र में माइक अनम्यूट और सही सेटिंग जांचें।",
@@ -291,7 +294,7 @@ export default function AssistantWidget() {
       wavIntervalRef.current = setInterval(() => {
         elapsed += 1;
         setRecordingSeconds(elapsed);
-        if (elapsed >= 8) {
+        if (elapsed >= 10) {
           stopAndSubmitWavRecording();
         }
       }, 1000);
@@ -318,6 +321,7 @@ export default function AssistantWidget() {
       setIsListening(false);
       setLiveTranscript('');
       speechBlockedRef.current = true;
+      try { localStorage.setItem('medikiosk_prefer_wav', '1'); } catch {}
       startWavFallbackRecording();
       return;
     }
@@ -381,6 +385,7 @@ export default function AssistantWidget() {
       // Automatically switch to 16kHz WAV mic recording when browser Web Speech service is blocked
       if (errCode === 'network' || errCode === 'service-not-allowed' || errCode === 'language-not-supported') {
         speechBlockedRef.current = true;
+        try { localStorage.setItem('medikiosk_prefer_wav', '1'); } catch {}
         startWavFallbackRecording();
         return;
       }

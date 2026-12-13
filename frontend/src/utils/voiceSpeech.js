@@ -276,7 +276,7 @@ function normalizeSamples(samples, maxGain = 15) {
     const abs = Math.abs(samples[i]);
     if (abs > peak) peak = abs;
   }
-  if (peak < 0.0015 || peak >= 0.7) {
+  if (peak < 0.0003 || peak >= 0.7) {
     return { samples, peak };
   }
   const gain = Math.min(maxGain, 0.75 / peak);
