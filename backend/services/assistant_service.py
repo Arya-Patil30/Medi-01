@@ -1,3 +1,4 @@
+import io
 import re
 
 # Emergency keywords across English, Hindi, and Marathi
@@ -1944,3 +1945,47 @@ def process_assistant_query(query, lang='en', user_name='Patient'):
             'action_link': '/doctors',
             'action_text': 'Explore Services'
         }
+
+
+def transcribe_voice_wav(wav_bytes: bytes, lang: str = 'en') -> dict:
+    """Transcribe a 16kHz PCM WAV buffer into text in EN/HI/MR for browsers without Web Speech."""
+    if not wav_bytes or len(wav_bytes) < 100:
+        return {'success': False, 'status': 400, 'error': 'Empty or invalid audio recording.'}
+
+    try:
+        import speech_recognition as sr
+    except ImportError:
+        return {'success': False, 'status': 503, 'error': 'Speech recognition module is not installed.'}
+
+    loc = (lang or 'en').lower()
+    if loc == 'mr':
+        locales = ['mr-IN', 'hi-IN', 'en-IN']
+    elif loc == 'hi':
+        locales = ['hi-IN', 'en-IN']
+    else:
+        locales = ['en-IN', 'en-US']
+
+    recognizer = sr.Recognizer()
+    try:
+        with sr.AudioFile(io.BytesIO(wav_bytes)) as source:
+            audio_data = recognizer.record(source)
+    except Exception:
+        return {'success': False, 'status': 400, 'error': 'Unsupported audio format; expected PCM WAV.'}
+
+    last_unknown = False
+    for locale in locales:
+        try:
+            transcript = recognizer.recognize_google(audio_data, language=locale)
+            if transcript and transcript.strip():
+                return {'success': True, 'status': 200, 'transcript': transcript.strip(), 'locale': locale}
+        except sr.UnknownValueError:
+            last_unknown = True
+            continue
+        except sr.RequestError:
+            return {'success': False, 'status': 503, 'error': 'Voice transcription service temporarily unreachable.'}
+        except Exception:
+            return {'success': False, 'status': 500, 'error': 'Failed to process voice audio.'}
+
+    if last_unknown:
+        return {'success': False, 'status': 422, 'error': 'Could not hear clear speech. Please speak clearly near your mic.'}
+    return {'success': False, 'status': 422, 'error': 'No speech recognized.'}

@@ -1,7 +1,8 @@
 from flask import Blueprint, request, jsonify
-from services.assistant_service import process_assistant_query
+from services.assistant_service import process_assistant_query, transcribe_voice_wav
 
 assistant_bp = Blueprint('assistant_bp', __name__)
+
 
 @assistant_bp.route('/chat', methods=['POST'])
 def chat():
@@ -15,3 +16,19 @@ def chat():
 
     result = process_assistant_query(message, lang=language, user_name=user_name)
     return jsonify(result), 200
+
+
+@assistant_bp.route('/transcribe', methods=['POST'])
+def transcribe():
+    audio_file = request.files.get('audio')
+    language = (request.form.get('language') or request.form.get('lang') or 'en').lower()
+    if not audio_file:
+        return jsonify({'error': 'No audio file uploaded'}), 400
+
+    wav_bytes = audio_file.read(6 * 1024 * 1024)
+    if len(wav_bytes) > 5 * 1024 * 1024:
+        return jsonify({'error': 'Audio recording too large (max 5MB)'}), 413
+
+    result = transcribe_voice_wav(wav_bytes, lang=language)
+    status = result.pop('status', 200)
+    return jsonify(result), status

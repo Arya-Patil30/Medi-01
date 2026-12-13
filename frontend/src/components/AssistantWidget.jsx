@@ -11,6 +11,7 @@ import {
   getRecognitionLangCandidates,
   preloadSpeechVoices,
   speakMultilingualText,
+  startWavRecorder,
   stopSpeechPlayback
 } from '../utils/voiceSpeech';
 
@@ -62,6 +63,9 @@ export default function AssistantWidget() {
   const [inputText, setInputText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [isRecordingWav, setIsRecordingWav] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState(null);
   const [autoSpeak, setAutoSpeak] = useState(true);
@@ -70,6 +74,9 @@ export default function AssistantWidget() {
 
   const messagesEndRef = useRef(null);
   const recognitionRef = useRef(null);
+  const wavRecorderRef = useRef(null);
+  const wavIntervalRef = useRef(null);
+  const speechBlockedRef = useRef(false);
   const transcriptBufferRef = useRef('');
   const silenceTimerRef = useRef(null);
   const noInputTimerRef = useRef(null);
@@ -107,6 +114,8 @@ export default function AssistantWidget() {
       unsubscribeVoices();
       clearTimeout(silenceTimerRef.current);
       clearTimeout(noInputTimerRef.current);
+      clearInterval(wavIntervalRef.current);
+      try { wavRecorderRef.current?.cancel(); } catch {}
       try {
         recognitionRef.current?.stop();
       } catch {}
@@ -205,6 +214,85 @@ export default function AssistantWidget() {
   const clearVoiceTimers = () => {
     clearTimeout(silenceTimerRef.current);
     clearTimeout(noInputTimerRef.current);
+    clearInterval(wavIntervalRef.current);
+  };
+
+  const stopAndSubmitWavRecording = async () => {
+    clearInterval(wavIntervalRef.current);
+    const recorder = wavRecorderRef.current;
+    wavRecorderRef.current = null;
+    setIsRecordingWav(false);
+    setRecordingSeconds(0);
+    if (!recorder) return;
+
+    const wavBlob = recorder.stop();
+    if (!wavBlob) {
+      setVoiceError(mapSpeechError('no-speech'));
+      return;
+    }
+
+    setIsTranscribing(true);
+    setVoiceError('');
+    try {
+      const formData = new FormData();
+      formData.append('audio', wavBlob, 'voice.wav');
+      formData.append('language', language);
+      const res = await fetch(apiUrl('/api/assistant/transcribe'), {
+        method: 'POST',
+        body: formData
+      });
+      const data = await res.json();
+      if (res.ok && data.transcript) {
+        setInputText(data.transcript);
+        handleSendRef.current?.(data.transcript, { fromVoice: true });
+      } else {
+        setVoiceError(res.status === 422 ? mapSpeechError('no-speech') : (data.error || mapSpeechError('no-speech')));
+      }
+    } catch {
+      setVoiceError(tr(
+        "Could not transcribe audio recording. Please check server connection or type below.",
+        "आवाज ट्रांसक्राइब नहीं हो सकी। कृपया कनेक्शन जांचें या नीचे टाइप करें।",
+        "आवाज रूपांतरित होऊ शकली नाही. कृपया कनेक्शन तपासा किंवा खाली टाइप करा."
+      ));
+    } finally {
+      setIsTranscribing(false);
+    }
+  };
+
+  const startWavFallbackRecording = async () => {
+    stopSpeaking();
+    clearVoiceTimers();
+    setVoiceError('');
+    setLiveTranscript('');
+
+    try {
+      const recorder = await startWavRecorder();
+      wavRecorderRef.current = recorder;
+      setIsRecordingWav(true);
+      setRecordingSeconds(0);
+
+      let elapsed = 0;
+      wavIntervalRef.current = setInterval(() => {
+        elapsed += 1;
+        setRecordingSeconds(elapsed);
+        if (elapsed >= 8) {
+          stopAndSubmitWavRecording();
+        }
+      }, 1000);
+    } catch (permErr) {
+      const name = permErr?.name || '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+        setVoiceError(mapSpeechError('not-allowed'));
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setVoiceError(mapSpeechError('audio-capture'));
+      } else {
+        setVoiceError(tr(
+          "Voice recording unsupported in this window. Please type or use Chrome/Edge desktop.",
+          "इस विंडो में माइक रिकॉर्डिंग उपलब्ध नहीं है। कृपया टाइप करें या Chrome/Edge खोलें।",
+          "या विंडोमध्ये माइक रेकॉर्डिंग उपलब्ध नाही. कृपया टाइप करा किंवा Chrome/Edge वापरा."
+        ));
+      }
+    }
   };
 
   const startRecognitionAttempt = (langCandidates, index = 0) => {
@@ -213,7 +301,8 @@ export default function AssistantWidget() {
       clearVoiceTimers();
       setIsListening(false);
       setLiveTranscript('');
-      setVoiceError(mapSpeechError('language-not-supported'));
+      speechBlockedRef.current = true;
+      startWavFallbackRecording();
       return;
     }
 
@@ -234,9 +323,9 @@ export default function AssistantWidget() {
       noInputTimerRef.current = setTimeout(() => {
         if (!transcriptBufferRef.current) {
           setVoiceError(tr(
-            "Still waiting for voice... Check mic access or open in Chrome/Edge desktop, or tap a symptom below.",
-            "आवाज नहीं मिल रही... अपना माइक जांचें, Chrome/Edge डेस्कटॉप में खोलें या नीचे लक्षण चुनें।",
-            "आवाज येत नाहीये... माइक तपासा, Chrome/Edge डेस्कटॉप वापरा किंवा खालील पर्याय निवडा."
+            "Still waiting for voice... Check mic access or tap Stop to try direct recording.",
+            "आवाज नहीं मिल रही... अपना माइक जांचें या नीचे लक्षण चुनें।",
+            "आवाज येत नाहीये... माइक तपासा किंवा खालील पर्याय निवडा."
           ));
         }
       }, 6500);
@@ -262,7 +351,6 @@ export default function AssistantWidget() {
 
     recognition.onerror = (event) => {
       const errCode = event?.error || 'aborted';
-      // Retry next language candidate (e.g. mr-IN -> hi-IN -> en-IN) if browser lacks Marathi recognizer
       if (errCode === 'language-not-supported' && index + 1 < langCandidates.length) {
         retryingFallbackLang = true;
         startRecognitionAttempt(langCandidates, index + 1);
@@ -272,6 +360,12 @@ export default function AssistantWidget() {
       setIsListening(false);
       setLiveTranscript('');
       if (errCode === 'aborted' && (userStoppedRef.current || transcriptBufferRef.current)) {
+        return;
+      }
+      // Automatically switch to 16kHz WAV mic recording when browser Web Speech service is blocked
+      if (errCode === 'network' || errCode === 'service-not-allowed' || errCode === 'language-not-supported') {
+        speechBlockedRef.current = true;
+        startWavFallbackRecording();
         return;
       }
       setVoiceError(mapSpeechError(errCode));
@@ -293,15 +387,12 @@ export default function AssistantWidget() {
     recognition.start();
   };
 
-  // Speech Recognition called synchronously on click so browser preserves user gesture & mic prompt
+  // Speech Recognition synchronously on click; falls back seamlessly to WAV recording if blocked
   const handleToggleVoice = () => {
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      setVoiceError(tr(
-        "Voice input is not supported in this browser. Please open in Google Chrome or Microsoft Edge.",
-        "इस ब्राउज़र में वॉइस इनपुट समर्थित नहीं है। कृपया Google Chrome या Microsoft Edge खोलें।",
-        "या ब्राउझरमध्ये आवाज ओळख उपलब्ध नाही. कृपया Google Chrome किंवा Microsoft Edge वापरा."
-      ));
+    if (isTranscribing) return;
+
+    if (isRecordingWav) {
+      stopAndSubmitWavRecording();
       return;
     }
 
@@ -313,6 +404,12 @@ export default function AssistantWidget() {
       } catch {}
       setIsListening(false);
       setLiveTranscript('');
+      return;
+    }
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition || speechBlockedRef.current) {
+      startWavFallbackRecording();
       return;
     }
 
@@ -330,7 +427,7 @@ export default function AssistantWidget() {
       clearVoiceTimers();
       setIsListening(false);
       setLiveTranscript('');
-      setVoiceError(mapSpeechError('aborted'));
+      startWavFallbackRecording();
     }
   };
 
@@ -694,25 +791,45 @@ export default function AssistantWidget() {
             <div ref={messagesEndRef} />
           </div>
 
-          {/* Live Listening / Voice Error Banner */}
-          {isListening && (
+          {/* Live Listening / WAV Recording / Voice Error Banner */}
+          {(isListening || isRecordingWav || isTranscribing) && (
             <div className="px-3 py-1.5 bg-red-50 border-t border-red-200 flex items-center justify-between text-[11px] text-red-700">
               <div className="flex items-center gap-2 truncate">
                 <span className="w-2 h-2 rounded-full bg-red-500 animate-ping shrink-0" />
-                <span className="font-semibold shrink-0">
-                  {tr('Listening:', 'सुन रहा हूँ:', 'ऐकत आहे:')}
-                </span>
-                <span className="italic truncate">
-                  {liveTranscript || tr('Speak now...', 'अब बोलें...', 'आता बोला...')}
-                </span>
+                {isTranscribing ? (
+                  <span className="font-semibold">
+                    {tr('Converting voice to text...', 'आवाज को टेक्स्ट में बदल रहे हैं...', 'आवाज टेक्स्टमध्ये बदलत आहे...')}
+                  </span>
+                ) : isRecordingWav ? (
+                  <span className="font-semibold truncate">
+                    {tr(
+                      `Recording mic (${recordingSeconds}s)... Speak symptom & tap Send`,
+                      `माइक रिकॉर्डिंग (${recordingSeconds}s)... बोलें और भेजें दबाएं`,
+                      `माइक रेकॉर्डिंग (${recordingSeconds}s)... बोला आणि पाठवा दाबा`
+                    )}
+                  </span>
+                ) : (
+                  <>
+                    <span className="font-semibold shrink-0">
+                      {tr('Listening:', 'सुन रहा हूँ:', 'ऐकत आहे:')}
+                    </span>
+                    <span className="italic truncate">
+                      {liveTranscript || tr('Speak now...', 'अब बोलें...', 'आता बोला...')}
+                    </span>
+                  </>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={handleToggleVoice}
-                className="text-red-700 font-bold underline ml-2 shrink-0"
-              >
-                {tr('Stop', 'रोकें', 'थांबवा')}
-              </button>
+              {!isTranscribing && (
+                <button
+                  type="button"
+                  onClick={handleToggleVoice}
+                  className="bg-red-600 text-white font-bold px-2 py-0.5 rounded ml-2 shrink-0 text-[10px]"
+                >
+                  {isRecordingWav
+                    ? tr('Stop & Send', 'रोकें व भेजें', 'थांबवा व पाठवा')
+                    : tr('Stop', 'रोकें', 'थांबवा')}
+                </button>
+              )}
             </div>
           )}
 
@@ -749,14 +866,15 @@ export default function AssistantWidget() {
               <button
                 type="button"
                 onClick={handleToggleVoice}
+                disabled={isTranscribing}
                 className={`p-2 rounded-xl transition-colors shrink-0 ${
-                  isListening
+                  (isListening || isRecordingWav)
                     ? 'bg-red-500 text-white animate-pulse shadow-sm'
                     : 'bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200'
                 }`}
                 title={tr('Speak your question (Voice Input)', 'बोलकर पूछें (वॉइस इनपुट)', 'बोलून विचारा (व्हॉइस इनपुट)')}
               >
-                {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                {(isListening || isRecordingWav) ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
               </button>
 
               <input

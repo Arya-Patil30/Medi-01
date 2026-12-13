@@ -219,3 +219,123 @@ export function speakMultilingualText(text, language = 'en', handlers = {}) {
   speakIndex(0);
   return true;
 }
+
+function downsampleTo16k(float32Samples, inputSampleRate) {
+  if (inputSampleRate === 16000) return float32Samples;
+  const ratio = inputSampleRate / 16000;
+  const outLen = Math.max(1, Math.round(float32Samples.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i += 1) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = float32Samples[idx] || 0;
+    const s1 = float32Samples[Math.min(idx + 1, float32Samples.length - 1)] || s0;
+    out[i] = s0 + (s1 - s0) * frac;
+  }
+  return out;
+}
+
+function encodePcmWavBlob(samples16k, sampleRate = 16000) {
+  const numBytes = samples16k.length * 2;
+  const buffer = new ArrayBuffer(44 + numBytes);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset, str) => {
+    for (let i = 0; i < str.length; i += 1) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numBytes, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true);  // PCM format
+  view.setUint16(22, 1, true);  // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numBytes, true);
+
+  let offset = 44;
+  for (let i = 0; i < samples16k.length; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, samples16k[i]));
+    view.setInt16(offset, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+    offset += 2;
+  }
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+/**
+ * Capture raw microphone audio via Web Audio API and encode a 16kHz Mono PCM WAV Blob
+ * for backend transcription when browser Web Speech API is unavailable/blocked.
+ */
+export async function startWavRecorder() {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+    const err = new Error('getUserMedia unsupported');
+    err.name = 'NotSupportedError';
+    throw err;
+  }
+
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  const audioCtx = new AudioCtx();
+  if (audioCtx.state === 'suspended') {
+    await audioCtx.resume();
+  }
+
+  const source = audioCtx.createMediaStreamSource(stream);
+  const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+  const zeroGain = audioCtx.createGain();
+  zeroGain.gain.value = 0;
+
+  const chunks = [];
+  let totalSamples = 0;
+
+  processor.onaudioprocess = (event) => {
+    const input = event.inputBuffer.getChannelData(0);
+    chunks.push(new Float32Array(input));
+    totalSamples += input.length;
+  };
+
+  source.connect(processor);
+  processor.connect(zeroGain);
+  zeroGain.connect(audioCtx.destination);
+
+  let stopped = false;
+  const cleanup = () => {
+    try { processor.disconnect(); } catch {}
+    try { source.disconnect(); } catch {}
+    try { zeroGain.disconnect(); } catch {}
+    try { stream.getTracks().forEach((t) => t.stop()); } catch {}
+    try { audioCtx.close(); } catch {}
+  };
+
+  return {
+    cancel: () => {
+      if (stopped) return;
+      stopped = true;
+      cleanup();
+    },
+    stop: () => {
+      if (stopped) return null;
+      stopped = true;
+      const sampleRate = audioCtx.sampleRate || 16000;
+      cleanup();
+
+      const merged = new Float32Array(totalSamples);
+      let cursor = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, cursor);
+        cursor += chunk.length;
+      }
+      if (merged.length < 400) return null;
+      const downsampled = downsampleTo16k(merged, sampleRate);
+      return encodePcmWavBlob(downsampled, 16000);
+    }
+  };
+}

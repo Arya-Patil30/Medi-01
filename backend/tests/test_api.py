@@ -956,6 +956,44 @@ def test_assistant_spoken_romanized_and_all_basic_diseases(client):
     assert emerg_res.get_json()['is_emergency'] is True
 
 
+def test_assistant_transcribe_wav_endpoint(client, monkeypatch):
+    """Voice transcription endpoint validates audio and transcribes 16kHz PCM WAV cleanly."""
+    import io
+    # Missing file -> 400
+    res_empty = client.post('/api/assistant/transcribe', data={'language': 'mr'})
+    assert res_empty.status_code == 400
+
+    # Invalid format -> 400
+    res_bad = client.post(
+        '/api/assistant/transcribe',
+        data={'language': 'mr', 'audio': (io.BytesIO(b'not-a-wav-file-' * 20), 'bad.wav')},
+        content_type='multipart/form-data',
+    )
+    assert res_bad.status_code == 400
+
+    # Valid 16kHz mono PCM WAV -> 200 with mocked recognizer output (no offline network dependency)
+    import wave
+    import speech_recognition as sr
+
+    wav_buf = io.BytesIO()
+    with wave.open(wav_buf, 'wb') as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b'\x00\x00' * 1600)
+    wav_buf.seek(0)
+
+    monkeypatch.setattr(sr.Recognizer, 'recognize_google', lambda self, audio_data, language='en-IN': 'मला खोकला झाला आहे')
+    res_ok = client.post(
+        '/api/assistant/transcribe',
+        data={'language': 'mr', 'audio': (wav_buf, 'voice.wav')},
+        content_type='multipart/form-data',
+    )
+    assert res_ok.status_code == 200, res_ok.get_json()
+    assert res_ok.get_json()['transcript'] == 'मला खोकला झाला आहे'
+
+
+
 
 
 
