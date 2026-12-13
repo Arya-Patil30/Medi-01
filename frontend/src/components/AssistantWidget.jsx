@@ -276,6 +276,9 @@ export default function AssistantWidget() {
     }
   };
 
+  const stopAndSubmitRef = useRef(null);
+  stopAndSubmitRef.current = stopAndSubmitWavRecording;
+
   const startWavFallbackRecording = async () => {
     stopSpeaking();
     clearVoiceTimers();
@@ -285,7 +288,10 @@ export default function AssistantWidget() {
     setLiveTranscript('');
 
     try {
-      const recorder = await startWavRecorder((lvl) => setMicLevel(lvl));
+      const recorder = await startWavRecorder(
+        (lvl) => setMicLevel(lvl),
+        () => stopAndSubmitRef.current?.()
+      );
       wavRecorderRef.current = recorder;
       setIsRecordingWav(true);
       setRecordingSeconds(0);
@@ -295,7 +301,7 @@ export default function AssistantWidget() {
         elapsed += 1;
         setRecordingSeconds(elapsed);
         if (elapsed >= 10) {
-          stopAndSubmitWavRecording();
+          stopAndSubmitRef.current?.();
         }
       }, 1000);
     } catch (permErr) {
@@ -637,8 +643,12 @@ export default function AssistantWidget() {
               <button
                 onClick={() => {
                   stopSpeaking();
+                  clearVoiceTimers();
                   try { recognitionRef.current?.stop(); } catch {}
+                  try { wavRecorderRef.current?.cancel(); wavRecorderRef.current = null; } catch {}
                   setIsListening(false);
+                  setIsRecordingWav(false);
+                  setMicLevel(0);
                   setIsOpen(false);
                 }}
                 className="text-white/80 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors"

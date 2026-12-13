@@ -291,7 +291,7 @@ function normalizeSamples(samples, maxGain = 15) {
  * Capture raw microphone audio via Web Audio API and encode a 16kHz Mono PCM WAV Blob
  * for backend transcription when browser Web Speech API is unavailable/blocked.
  */
-export async function startWavRecorder(onLevel) {
+export async function startWavRecorder(onLevel, onAutoStop) {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
     const err = new Error('getUserMedia unsupported');
     err.name = 'NotSupportedError';
@@ -308,13 +308,20 @@ export async function startWavRecorder(onLevel) {
   const source = audioCtx.createMediaStreamSource(stream);
   const processor = audioCtx.createScriptProcessor(4096, 1, 1);
   const zeroGain = audioCtx.createGain();
-  zeroGain.gain.value = 0;
+  zeroGain.gain.value = 0.0001; // Sub-audible non-zero gain keeps Chromium audio graph active
 
   const chunks = [];
   let totalSamples = 0;
   let maxPeakObserved = 0;
+  const startedAt = Date.now();
+  let ambientFloor = 0.008;
+  let heardSpeech = false;
+  let lastSpeechAt = 0;
+  let autoTriggered = false;
+  let stopped = false;
 
   processor.onaudioprocess = (event) => {
+    if (stopped) return;
     const input = event.inputBuffer.getChannelData(0);
     let framePeak = 0;
     for (let i = 0; i < input.length; i += 1) {
@@ -325,13 +332,25 @@ export async function startWavRecorder(onLevel) {
     onLevel?.(Math.min(100, Math.round(framePeak * 280)));
     chunks.push(new Float32Array(input));
     totalSamples += input.length;
+
+    const now = Date.now();
+    if (now - startedAt < 450) {
+      ambientFloor = Math.max(ambientFloor, framePeak * 0.9);
+    } else if (onAutoStop && !autoTriggered) {
+      const speechThreshold = Math.min(0.18, Math.max(0.025, ambientFloor * 2.2));
+      if (framePeak > speechThreshold) {
+        heardSpeech = true;
+        lastSpeechAt = now;
+      } else if (heardSpeech && (now - startedAt >= 1800) && (now - lastSpeechAt >= 1600)) {
+        autoTriggered = true;
+        onAutoStop();
+      }
+    }
   };
 
   source.connect(processor);
   processor.connect(zeroGain);
   zeroGain.connect(audioCtx.destination);
-
-  let stopped = false;
   const cleanup = () => {
     try { processor.disconnect(); } catch {}
     try { source.disconnect(); } catch {}
