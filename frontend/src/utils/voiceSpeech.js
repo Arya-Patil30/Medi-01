@@ -180,7 +180,7 @@ export function speakMultilingualText(text, language = 'en', handlers = {}) {
 
     utterance.onend = () => {
       if (activeSpeechSession !== sessionId) return;
-      if (!started && Date.now() - speakStartMs < 150 && voices.length === 0) {
+      if (!started && Date.now() - speakStartMs < 150 && cleanText.length > 25) {
         clearHeartbeat();
         onError?.('no_voices');
         return;

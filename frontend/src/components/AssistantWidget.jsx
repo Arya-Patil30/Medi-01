@@ -71,6 +71,9 @@ export default function AssistantWidget() {
   const messagesEndRef = useRef(null);
   const recognitionRef = useRef(null);
   const transcriptBufferRef = useRef('');
+  const silenceTimerRef = useRef(null);
+  const noInputTimerRef = useRef(null);
+  const userStoppedRef = useRef(false);
   const { language, t, tr } = useLanguage();
   const { user } = useAuth();
 
@@ -102,6 +105,8 @@ export default function AssistantWidget() {
     const unsubscribeVoices = preloadSpeechVoices();
     return () => {
       unsubscribeVoices();
+      clearTimeout(silenceTimerRef.current);
+      clearTimeout(noInputTimerRef.current);
       try {
         recognitionRef.current?.stop();
       } catch {}
@@ -197,9 +202,15 @@ export default function AssistantWidget() {
     }
   };
 
+  const clearVoiceTimers = () => {
+    clearTimeout(silenceTimerRef.current);
+    clearTimeout(noInputTimerRef.current);
+  };
+
   const startRecognitionAttempt = (langCandidates, index = 0) => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition || index >= langCandidates.length) {
+      clearVoiceTimers();
       setIsListening(false);
       setLiveTranscript('');
       setVoiceError(mapSpeechError('language-not-supported'));
@@ -209,7 +220,7 @@ export default function AssistantWidget() {
     const recognition = new SpeechRecognition();
     recognitionRef.current = recognition;
     recognition.lang = langCandidates[index];
-    recognition.continuous = false;
+    recognition.continuous = true;
     recognition.interimResults = true;
     recognition.maxAlternatives = 1;
 
@@ -219,9 +230,21 @@ export default function AssistantWidget() {
 
     recognition.onstart = () => {
       setIsListening(true);
+      clearTimeout(noInputTimerRef.current);
+      noInputTimerRef.current = setTimeout(() => {
+        if (!transcriptBufferRef.current) {
+          setVoiceError(tr(
+            "Still waiting for voice... Check mic access or open in Chrome/Edge desktop, or tap a symptom below.",
+            "आवाज नहीं मिल रही... अपना माइक जांचें, Chrome/Edge डेस्कटॉप में खोलें या नीचे लक्षण चुनें।",
+            "आवाज येत नाहीये... माइक तपासा, Chrome/Edge डेस्कटॉप वापरा किंवा खालील पर्याय निवडा."
+          ));
+        }
+      }, 6500);
     };
 
     recognition.onresult = (event) => {
+      clearTimeout(noInputTimerRef.current);
+      setVoiceError('');
       let interim = '';
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const piece = event.results[i][0].transcript;
@@ -231,10 +254,20 @@ export default function AssistantWidget() {
           interim += ` ${piece}`;
         }
       }
-      const combined = (finalTranscript.trim() || interim.trim()).trim();
+      const combined = [finalTranscript.trim(), interim.trim()].filter(Boolean).join(' ');
       transcriptBufferRef.current = combined;
       setLiveTranscript(combined);
       setInputText(combined);
+
+      // Auto-submit smoothly ~2s after patient stops speaking
+      clearTimeout(silenceTimerRef.current);
+      if (combined) {
+        silenceTimerRef.current = setTimeout(() => {
+          try {
+            recognition.stop();
+          } catch {}
+        }, 2000);
+      }
     };
 
     recognition.onerror = (event) => {
@@ -245,15 +278,18 @@ export default function AssistantWidget() {
         startRecognitionAttempt(langCandidates, index + 1);
         return;
       }
+      clearVoiceTimers();
       setIsListening(false);
       setLiveTranscript('');
-      if (errCode !== 'aborted' || !transcriptBufferRef.current) {
-        setVoiceError(mapSpeechError(errCode));
+      if (errCode === 'aborted' && (userStoppedRef.current || transcriptBufferRef.current)) {
+        return;
       }
+      setVoiceError(mapSpeechError(errCode));
     };
 
     recognition.onend = () => {
       if (retryingFallbackLang) return;
+      clearVoiceTimers();
       setIsListening(false);
       setLiveTranscript('');
       const captured = (finalTranscript.trim() || transcriptBufferRef.current).trim();
@@ -267,8 +303,8 @@ export default function AssistantWidget() {
     recognition.start();
   };
 
-  // Speech Recognition (Web Speech API + pre-permission mic prompt)
-  const handleToggleVoice = async () => {
+  // Speech Recognition called synchronously on click so browser preserves user gesture & mic prompt
+  const handleToggleVoice = () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
       setVoiceError(tr(
@@ -280,6 +316,8 @@ export default function AssistantWidget() {
     }
 
     if (isListening) {
+      userStoppedRef.current = true;
+      clearVoiceTimers();
       try {
         recognitionRef.current?.stop();
       } catch {}
@@ -288,49 +326,32 @@ export default function AssistantWidget() {
       return;
     }
 
+    userStoppedRef.current = false;
     stopSpeaking();
+    clearVoiceTimers();
     setVoiceError('');
     setLiveTranscript('');
-
-    // Ensure browser prompts/validates microphone access cleanly before SpeechRecognition starts
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach((track) => track.stop());
-      } catch (permErr) {
-        const name = permErr?.name || '';
-        if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
-          setVoiceError(mapSpeechError('not-allowed'));
-        } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-          setVoiceError(mapSpeechError('audio-capture'));
-        } else {
-          setVoiceError(mapSpeechError('aborted'));
-        }
-        return;
-      }
-    }
 
     try {
       const candidates = getRecognitionLangCandidates(language);
       startRecognitionAttempt(candidates, 0);
     } catch (err) {
       console.error(err);
+      clearVoiceTimers();
       setIsListening(false);
       setLiveTranscript('');
       setVoiceError(mapSpeechError('aborted'));
     }
   };
 
-  // Allow PatientDashboard or any page to open the voice assistant programmatically
+  // Allow PatientDashboard or any page to open & start voice synchronously inside click handler
   const toggleVoiceRef = useRef(handleToggleVoice);
   toggleVoiceRef.current = handleToggleVoice;
   useEffect(() => {
     const onOpenAssistant = (event) => {
       setIsOpen(true);
       if (event?.detail?.startVoice) {
-        setTimeout(() => {
-          toggleVoiceRef.current?.();
-        }, 180);
+        toggleVoiceRef.current?.();
       }
     };
     window.addEventListener('medikiosk:open-assistant', onOpenAssistant);
@@ -702,7 +723,7 @@ export default function AssistantWidget() {
             </div>
           )}
 
-          {voiceError && !isListening && (
+          {voiceError && (
             <div className="px-3 py-1.5 bg-amber-50 border-t border-amber-200 text-[11px] text-amber-800 flex items-center justify-between gap-2">
               <span className="leading-snug">{voiceError}</span>
               <button type="button" onClick={() => setVoiceError('')} className="ml-2 font-bold shrink-0">✕</button>
