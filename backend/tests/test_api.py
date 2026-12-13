@@ -882,23 +882,60 @@ def test_assistant_home_remedies_overview(client):
 
 
 def test_assistant_spoken_romanized_and_all_basic_diseases(client):
-    """Voice STT outputs like 'maz dok dukhat ahe ky karave ?' and common basic diseases route accurately."""
+    """All 20 basic diseases resolve accurately from spoken Marathi/Hindi/English and Romanized voice STT."""
     cases = [
+        # 1. cough
+        ('mala khokla zala ahe', 'mr', 'cough'),
+        ('खोकला येतोय', 'mr', 'cough'),
+        # 2. cold_sore_throat
+        ('ghasa khavkhavto', 'mr', 'cold_sore_throat'),
+        ('सर्दी पडसं झालंय', 'mr', 'cold_sore_throat'),
+        # 3. fever
+        ('mala taap alay', 'mr', 'fever'),
+        ('बुखार आ गया है', 'hi', 'fever'),
+        # 4. headache
         ('maz dok dukhat ahe ky karave ?', 'mr', 'headache'),
         ('माझं डोकं खूप दुखतंय काय करावं', 'mr', 'headache'),
-        ('mala khokla zala ahe', 'mr', 'cough'),
+        # 5. acidity (including Chrome Marathi U+090D 'ऍसिडिटी')
+        ('ऍसिडिटी झाली आहे', 'mr', 'acidity'),
+        ('pitta zala ahe', 'mr', 'acidity'),
+        # 6. diarrhea
+        ('जुलाब होतायत काय करावे', 'mr', 'diarrhea'),
+        ('loose motions since morning', 'en', 'diarrhea'),
+        # 7. stomach_pain
         ('potat dukhat ahe', 'mr', 'stomach_pain'),
         ('pet mein dard ho raha hai', 'hi', 'stomach_pain'),
-        ('ghasa khavkhavto', 'mr', 'cold_sore_throat'),
-        ('ulti ani malmal hot ahe', 'mr', 'nausea_vomiting'),
-        ('feeling weakness and dizzy', 'en', 'weakness_dizziness'),
-        ('my ear hurts since morning', 'en', 'ear_pain'),
-        ('I have painful mouth ulcers', 'en', 'mouth_ulcer'),
-        ('laghvi la jaljal hot ahe', 'mr', 'urinary_burning'),
+        # 8. constipation
+        ('kabj pet saaf nahi ho raha', 'hi', 'constipation'),
+        # 9. body_pain
         ('kambar dukhat ahe', 'mr', 'body_pain'),
         ('payala dukhat ahe', 'mr', 'body_pain'),
-        ('me atta sangital payala jakham zali aheky karave', 'mr', 'minor_wound'),
+        # 10. skin_rash
+        ('त्वचेवर खाज आणि पुरळ आलंय', 'mr', 'skin_rash'),
+        # 11. eye_strain
+        ('आँखों में जलन हो रही है', 'hi', 'eye_strain'),
+        # 12. toothache
+        ('दात दुखतोय काय करावे', 'mr', 'toothache'),
+        # 13. nausea_vomiting
+        ('ulti ani malmal hot ahe', 'mr', 'nausea_vomiting'),
+        # 14. weakness_dizziness
+        ('feeling weakness and dizzy', 'en', 'weakness_dizziness'),
+        # 15. ear_pain
+        ('my ear hurts since morning', 'en', 'ear_pain'),
+        # 16. mouth_ulcer
+        ('I have painful mouth ulcers', 'en', 'mouth_ulcer'),
+        ('तोंड आलंय उपाय सांगा', 'mr', 'mouth_ulcer'),
+        # 17. urinary_burning (must NOT be stolen by skin_rash 'जलन')
+        ('laghvi la jaljal hot ahe', 'mr', 'urinary_burning'),
+        ('पेशाब में जलन हो रही है', 'hi', 'urinary_burning'),
+        # 18. period_pain
+        ('मासिक पाळीत पोट दुखतंय', 'mr', 'period_pain'),
+        # 19. insomnia
         ('cant sleep at night insomnia', 'en', 'insomnia'),
+        ('झोप येत नाहीये', 'mr', 'insomnia'),
+        # 20. minor_wound
+        ('me atta sangital payala jakham zali aheky karave', 'mr', 'minor_wound'),
+        ('पायाला जखम झाली आहे', 'mr', 'minor_wound'),
     ]
     for query, lang, expected_id in cases:
         res = client.post('/api/assistant/chat', json={'message': query, 'language': lang})

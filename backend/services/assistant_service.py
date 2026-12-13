@@ -34,8 +34,8 @@ HOME_REMEDIES_DB = [
     {
         'id': 'cough',
         'keywords': [
-            'cough', 'dry cough', 'wet cough', 'khansi', 'khokla', 'phlegm', 'chest congestion',
-            'खांसी', 'खांसि', 'सूखी खांसी', 'बलगम', 'कफ', 'खोकला', 'खोकल्या', 'कोरडा खोकला', 'कफ साचणे'
+            'cough', 'dry cough', 'wet cough', 'khansi', 'khokla', 'khokli', 'phlegm', 'chest congestion',
+            'खांसी', 'खांसि', 'सूखी खांसी', 'बलगम', 'कफ', 'खोकला', 'खोकल्या', 'खोकल', 'खोखला', 'कोरडा खोकला', 'कफ साचणे'
         ],
         'specialist': 'Pulmonologist',
         'content': {
@@ -106,9 +106,9 @@ HOME_REMEDIES_DB = [
         'keywords': [
             'cold', 'common cold', 'runny nose', 'blocked nose', 'stuffy nose', 'sore throat',
             'throat pain', 'sneezing', 'sardi', 'zukam', 'jukam', 'jukham', 'gala dard',
-            'padse', 'padasa', 'ghasa', 'shinka',
-            'सर्दी', 'जुकाम', 'नाक बंद', 'गले में दर्द', 'गले में खराश', 'गले',
-            'सर्दी पडसे', 'पडसे', 'घसा', 'घसा दुखणे', 'नाक चोंदणे', 'शिंका'
+            'padse', 'padasa', 'ghasa', 'ghashat', 'khavkhav', 'shinka',
+            'सर्दी', 'जुकाम', 'नाक बंद', 'गले में दर्द', 'गले में खराश', 'गले', 'गला',
+            'सर्दी पडसे', 'पडसे', 'पडसं', 'घसा', 'घशात', 'घसा दुखणे', 'खवखव', 'नाक चोंदणे', 'शिंका'
         ],
         'specialist': 'General Physician',
         'content': {
@@ -309,9 +309,10 @@ HOME_REMEDIES_DB = [
     {
         'id': 'acidity',
         'keywords': [
-            'acidity', 'gas', 'bloating', 'heartburn', 'indigestion', 'acid reflux', 'sour burps',
-            'पित्त', 'पित्ता', 'एसिडिटी', 'गैस', 'अपच', 'सीने में जलन', 'खट्टी डकार',
-            'अ‍ॅसिडिटी', 'अॅसिडिटी', 'गॅसेस', 'पोट फुगणे', 'अपचन', 'छातीत जळजळ', 'आंबट ढेकर'
+            'acidity', 'gas', 'gases', 'bloating', 'heartburn', 'indigestion', 'acid reflux', 'sour burps',
+            'pitta', 'pitt', 'ambt dhekar', 'amvat', 'chhatit jaljal', 'seene mein jalan',
+            'पित्त', 'पित्ता', 'एसिडिटी', 'गैस', 'गॅस', 'अपच', 'सीने में जलन', 'खट्टी डकार',
+            'ऍसिडिटी', 'ॲसिडिटी', 'अ‍ॅसिडिटी', 'अॅसिडिटी', 'गॅसेस', 'पोट फुगणे', 'अपचन', 'छातीत जळजळ', 'आंबट ढेकर'
         ],
         'specialist': 'Gastroenterologist',
         'content': {
@@ -377,9 +378,10 @@ HOME_REMEDIES_DB = [
     {
         'id': 'diarrhea',
         'keywords': [
-            'diarrhea', 'loose motion', 'loose motions', 'watery stool', 'upset stomach', 'julab', 'dast',
-            'दस्त', 'लूज मोशन', 'पेचिश', 'डिहाइड्रेशन',
-            'जुलाब', 'पातळ शौच', 'अतिसार', 'डिहायड्रेशन'
+            'diarrhea', 'diarrhoea', 'loose motion', 'loose motions', 'watery stool', 'upset stomach',
+            'julab', 'jhulab', 'pot bigad', 'dast',
+            'दस्त', 'लूज मोशन', 'लूस मोशन', 'पेचिश', 'डिहाइड्रेशन',
+            'जुलाब', 'जुलाबा', 'पातळ शौच', 'अतिसार', 'डिहायड्रेशन'
         ],
         'specialist': 'Gastroenterologist',
         'content': {
@@ -512,8 +514,9 @@ HOME_REMEDIES_DB = [
     {
         'id': 'constipation',
         'keywords': [
-            'constipation', 'hard stool', 'kabz', 'baddhakoshtha',
-            'कब्ज', 'पेट साफ नहीं', 'बद्धकोष्ठता', 'शौचास कडक'
+            'constipation', 'hard stool', 'kabz', 'kabj', 'baddhakoshtha', 'pot saaf', 'pet saaf',
+            'sandas hot nahi', 'shauch kadak',
+            'कब्ज', 'पेट साफ नहीं', 'पोट साफ', 'बद्धकोष्ठता', 'शौचास कडक', 'संडास साफ'
         ],
         'specialist': 'Gastroenterologist',
         'content': {
@@ -647,8 +650,10 @@ HOME_REMEDIES_DB = [
     {
         'id': 'skin_rash',
         'keywords': [
-            'skin rash', 'rash', 'itching', 'itchy skin', 'allergy', 'hives', 'minor burn', 'insect bite',
-            'khujli', 'खुजली', 'दाने', 'एलर्जी', 'जलन', 'खाज', 'पुरळ', 'चटका', 'चावा'
+            'skin rash', 'rash', 'itching', 'itchy skin', 'itchy', 'allergy', 'hives', 'minor burn', 'insect bite',
+            'khujli', 'khaj', 'khaaj', 'pural', 'chatka', 'chhatka', 'bhajle',
+            'खुजली', 'दाने', 'एलर्जी', 'ऍलर्जी', 'ॲलर्जी', 'अ‍ॅलर्जी', 'त्वचा में जलन', 'जल गया',
+            'खाज', 'पुरळ', 'चटका', 'भाजल', 'भाजलं', 'चावा'
         ],
         'specialist': 'General Physician',
         'content': {
@@ -1051,8 +1056,10 @@ HOME_REMEDIES_DB = [
     {
         'id': 'mouth_ulcer',
         'keywords': [
-            'mouth ulcer', 'mouth ulcers', 'canker sore', 'ulcer in mouth', 'tond ale', 'tond yene',
-            'muh ke chhale', 'chhale', 'मुंह के छाले', 'छाले', 'तोंड येणे', 'तोंडात फोड', 'जिव्हेवर फोड'
+            'mouth ulcer', 'mouth ulcers', 'canker sore', 'ulcer in mouth',
+            'tond ale', 'tond alay', 'tond ala', 'tond yene', 'tondat',
+            'muh ke chhale', 'chhale', 'मुंह के छाले', 'छाले',
+            'तोंड आल', 'तोंड आले', 'तोंड येणे', 'तोंडात फोड', 'तोंडात', 'जिव्हेवर फोड'
         ],
         'specialist': 'General Physician',
         'content': {
@@ -1491,11 +1498,16 @@ def _get_remedy_by_id(condition_id: str):
 
 
 def find_home_remedy_entry(query_lower: str):
-    """Return matching condition entry from HOME_REMEDIES_DB via keywords or spoken body-part+pain stems."""
+    """Return best-matching condition entry via longest matched keyword or body-part+pain fallback."""
+    best_entry = None
+    best_len = 0
     for entry in HOME_REMEDIES_DB:
         for kw in entry['keywords']:
-            if _keyword_in_query(query_lower, kw):
-                return entry
+            if _keyword_in_query(query_lower, kw) and len(kw) > best_len:
+                best_entry = entry
+                best_len = len(kw)
+    if best_entry is not None:
+        return best_entry
 
     # Phonetic / spoken natural-speech fallback (handles Romanized Marathi/Hindi like "maz dok dukhat ahe")
     has_symptom_stem = any(

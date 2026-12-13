@@ -220,7 +220,7 @@ export default function AssistantWidget() {
     const recognition = new SpeechRecognition();
     recognitionRef.current = recognition;
     recognition.lang = langCandidates[index];
-    recognition.continuous = true;
+    recognition.continuous = false;
     recognition.interimResults = true;
     recognition.maxAlternatives = 1;
 
@@ -258,16 +258,6 @@ export default function AssistantWidget() {
       transcriptBufferRef.current = combined;
       setLiveTranscript(combined);
       setInputText(combined);
-
-      // Auto-submit smoothly ~2s after patient stops speaking
-      clearTimeout(silenceTimerRef.current);
-      if (combined) {
-        silenceTimerRef.current = setTimeout(() => {
-          try {
-            recognition.stop();
-          } catch {}
-        }, 2000);
-      }
     };
 
     recognition.onerror = (event) => {
@@ -292,11 +282,11 @@ export default function AssistantWidget() {
       clearVoiceTimers();
       setIsListening(false);
       setLiveTranscript('');
-      const captured = (finalTranscript.trim() || transcriptBufferRef.current).trim();
+      const captured = (transcriptBufferRef.current || finalTranscript).trim();
       transcriptBufferRef.current = '';
       if (captured) {
         setInputText(captured);
-        handleSend(captured, { fromVoice: true });
+        handleSendRef.current?.(captured, { fromVoice: true });
       }
     };
 
@@ -357,6 +347,8 @@ export default function AssistantWidget() {
     window.addEventListener('medikiosk:open-assistant', onOpenAssistant);
     return () => window.removeEventListener('medikiosk:open-assistant', onOpenAssistant);
   }, []);
+
+  const handleSendRef = useRef(null);
 
   const handleSend = async (overrideText, options = {}) => {
     const textToSend = (overrideText || inputText || '').trim();
@@ -424,6 +416,7 @@ export default function AssistantWidget() {
       setIsLoading(false);
     }
   };
+  handleSendRef.current = handleSend;
 
   const samplePrompts = [
     {
