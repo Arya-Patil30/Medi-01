@@ -881,6 +881,42 @@ def test_assistant_home_remedies_overview(client):
     assert data.get('spoken_text')
 
 
+def test_assistant_spoken_romanized_and_all_basic_diseases(client):
+    """Voice STT outputs like 'maz dok dukhat ahe ky karave ?' and common basic diseases route accurately."""
+    cases = [
+        ('maz dok dukhat ahe ky karave ?', 'mr', 'headache'),
+        ('माझं डोकं खूप दुखतंय काय करावं', 'mr', 'headache'),
+        ('mala khokla zala ahe', 'mr', 'cough'),
+        ('potat dukhat ahe', 'mr', 'stomach_pain'),
+        ('pet mein dard ho raha hai', 'hi', 'stomach_pain'),
+        ('ghasa khavkhavto', 'mr', 'cold_sore_throat'),
+        ('ulti ani malmal hot ahe', 'mr', 'nausea_vomiting'),
+        ('feeling weakness and dizzy', 'en', 'weakness_dizziness'),
+        ('my ear hurts since morning', 'en', 'ear_pain'),
+        ('I have painful mouth ulcers', 'en', 'mouth_ulcer'),
+        ('laghvi la jaljal hot ahe', 'mr', 'urinary_burning'),
+        ('kambar dukhat ahe', 'mr', 'body_pain'),
+        ('cant sleep at night insomnia', 'en', 'insomnia'),
+    ]
+    for query, lang, expected_id in cases:
+        res = client.post('/api/assistant/chat', json={'message': query, 'language': lang})
+        assert res.status_code == 200, query
+        body = res.get_json()
+        assert body['is_emergency'] is False, query
+        assert body.get('remedy_card', {}).get('condition_id') == expected_id, f"Failed for {query}: {body}"
+        assert body['remedy_card']['duration_days']
+        assert len(body['remedy_card']['doctor_signs']) >= 3
+
+    # Severe chest pain in Romanized Marathi still escalates to Emergency (108), NOT acidity
+    emerg_res = client.post('/api/assistant/chat', json={
+        'message': 'maz chhati dukhat ahe',
+        'language': 'mr',
+    })
+    assert emerg_res.status_code == 200
+    assert emerg_res.get_json()['is_emergency'] is True
+
+
+
 
 
 

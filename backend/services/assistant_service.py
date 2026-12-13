@@ -10,8 +10,9 @@ EMERGENCY_TRIGGERS = [
     'सीने में दर्द', 'दिल का दौरा', 'सांस नहीं आ रही', 'बेहोश', 'खून बह रहा', 'सांस लेने में दिक्कत',
     'लकवा', 'स्ट्रोक', 'सांप ने काट लिया', 'जहर', 'दौरा पड़ना',
     # Marathi
-    'छातीत दुखणे', 'हृदयाचा झटका', 'श्वास घेता येत नाही', 'दम लागणे', 'बेशुद्ध', 'रक्तस्त्राव',
-    'पक्षाघात', 'तोंडाचा पक्षाघात', 'सर्पदंश', 'साप चावला', 'विषबाधा', 'फिट येणे', 'गरगरणे'
+    'छातीत दुखणे', 'छातीत दुखत', 'हृदयाचा झटका', 'श्वास घेता येत नाही', 'दम लागणे', 'बेशुद्ध', 'रक्तस्त्राव',
+    'पक्षाघात', 'तोंडाचा पक्षाघात', 'सर्पदंश', 'साप चावला', 'विषबाधा', 'फिट येणे',
+    'chhati dukh', 'chhatit dukh', 'seene mein dard'
 ]
 
 PRESCRIPTION_KEYWORDS = [
@@ -240,7 +241,8 @@ HOME_REMEDIES_DB = [
         'id': 'headache',
         'keywords': [
             'headache', 'migraine', 'head pain', 'sir dard', 'sar dard', 'doke dukhi',
-            'सिर दर्द', 'सिरदर्द', 'माइग्रेन', 'डोकेदुखी', 'डोके दुखणे', 'अर्धशिशी'
+            'dok dukhat', 'doka dukhat', 'doke dukhat', 'dok dukht', 'kapal dukhat',
+            'सिर दर्द', 'सिरदर्द', 'माइग्रेन', 'डोकेदुखी', 'डोके दुखणे', 'डोकं दुख', 'डोक दुख', 'डोके दुख', 'अर्धशिशी'
         ],
         'specialist': 'Neurologist',
         'content': {
@@ -841,7 +843,572 @@ HOME_REMEDIES_DB = [
                 'cta': 'डॉक्टरांचा सल्ला घ्या'
             }
         }
+    },
+    {
+        'id': 'nausea_vomiting',
+        'keywords': [
+            'nausea', 'vomiting', 'vomit', 'feeling sick', 'ulti', 'ultya', 'malmal', 'okaari',
+            'उल्टी', 'उलट्या', 'मळमळ', 'जी मिचलाना', 'जी मचलना', 'ओकारी'
+        ],
+        'specialist': 'Gastroenterologist',
+        'content': {
+            'en': {
+                'title': 'Nausea & Mild Vomiting Relief',
+                'remedies': [
+                    'Rest the stomach for 30–45 minutes after vomiting, then sip tiny spoonfuls of ORS, clear water, or ginger-lemon water every 10 minutes.',
+                    'Chew a tiny piece of fresh ginger or sip cool peppermint/cardamom (elaichi) water to calm stomach queasiness.',
+                    'Start bland solid food slowly once nausea eases: plain crackers, dry toast, soft rice, or banana.',
+                    'Avoid oily, milky, strong-smelling, or spicy foods for the next 24 hours.'
+                ],
+                'duration_days': '1 to 2 days',
+                'duration_guidance': 'Follow small sips of ORS and bland diet for 24 to 48 hours. Visit a doctor if vomiting persists past 1–2 days.',
+                'doctor_signs': [
+                    'Unable to keep even small sips of water down for 12–24 hours',
+                    'Blood or dark coffee-ground color in vomit',
+                    'Severe abdominal pain, high fever, stiff neck, or confusion',
+                    'Dry mouth, sunken eyes, dizziness, or very little urination (dehydration)'
+                ],
+                'safety_note': 'Never drink a whole glass of water quickly right after vomiting — take slow teaspoon sips.',
+                'cta': 'Consult Gastroenterologist'
+            },
+            'hi': {
+                'title': 'जी मिचलाना और हल्की उल्टी के उपाय',
+                'remedies': [
+                    'उल्टी के बाद 30–45 मिनट पेट को आराम दें, फिर हर 10 मिनट में एक-एक घूंट ORS, सादा पानी या नींबू-अदरक का पानी लें।',
+                    'मतली कम करने के लिए छोटा अदरक का टुकड़ा चूसें या इलायची वाला गुनगुना/सामान्य पानी पिएं।',
+                    'उल्टी रुकने पर हल्का भोजन लें: सादी खिचड़ी, सूखा टोस्ट, दही-चावल या केला।',
+                    '24 घंटे तक तला-भुना, दूध और तेज मसाले वाले भोजन से बचें।'
+                ],
+                'duration_days': '1 से 2 दिन',
+                'duration_guidance': '24 से 48 घंटे तक थोड़ा-थोड़ा ORS व हल्का आहार लें। यदि 1–2 दिन में उल्टी न रुके, तो डॉक्टर को दिखाएं।',
+                'doctor_signs': [
+                    '12–24 घंटे तक पानी की एक बूंद भी पेट में न टिक पाना',
+                    'उल्टी में खून या कॉफी जैसा गहरा रंग दिखना',
+                    'तेज पेट दर्द, तेज बुखार या चक्कर आना',
+                    'मुंह बहुत सूखना या 6–8 घंटे तक पेशाब न आना (गंभीर डिहाइड्रेशन)'
+                ],
+                'safety_note': 'उल्टी के तुरंत बाद एक साथ पूरा गिलास पानी न पिएं — चम्मच से धीरे-धीरे पिएं।',
+                'cta': 'डॉक्टर से परामर्श लें'
+            },
+            'mr': {
+                'title': 'मळमळ आणि सौम्य उलट्यांवरील उपाय',
+                'remedies': [
+                    'उलटी झाल्यानंतर ३०–४५ मिनिटे पोटाला विश्रांती द्या, नंतर दर १० मिनिटांनी चमचाभर ORS, साधं पाणी किंवा आले-लिंबू पाणी घोट-घोट घ्या.',
+                    'मळमळ शांत करण्यासाठी आल्याचा छोटा तुकडा चोखा किंवा वेलचीचे पाणी घ्या.',
+                    'मळमळ कमी झाल्यावर हलका आहार घ्या: मऊ भात, पेज, टोस्ट किंवा केळे.',
+                    'पुढील २४ तास तेलकट, तिखट, दूध किंवा जड पदार्थ टाळा.'
+                ],
+                'duration_days': '१ ते २ दिवस',
+                'duration_guidance': '२४ ते ४८ तास थोडे थोडे ORS आणि मऊ आहार घ्या. १–२ दिवसांत उलट्या न थांबल्यास डॉक्टरांकडे जा.',
+                'doctor_signs': [
+                    '१२–२४ तास घोटभर पाणीही पोटात न टिकणे',
+                    'उलटीत रक्त किंवा गडद काळपट/कॉफीसारखा रंग दिसणे',
+                    'तीव्र पोटदुखी, जास्त ताप किंवा चक्कर येणे',
+                    'तोंड कोरडे पडणे किंवा ६–८ तास लघवी न होणे (पाणी कमी होणे)'
+                ],
+                'safety_note': 'उलटी झाल्याबरोबर एकदम ग्लासभर पाणी पिऊ नका — हळूहळू चमच्याने प्या.',
+                'cta': 'तज्ज्ञ डॉक्टरांची भेट घ्या'
+            }
+        }
+    },
+    {
+        'id': 'weakness_dizziness',
+        'keywords': [
+            'weakness', 'fatigue', 'tiredness', 'dizzy', 'dizziness', 'vertigo', 'giddiness', 'low energy',
+            'kamjori', 'thakavat', 'chakkar', 'bhoval', 'ashaktapana', 'thakva',
+            'कमजोरी', 'थकान', 'चक्कर', 'चक्कर आना', 'सुस्ती',
+            'अशक्तपणा', 'थकवा', 'चक्कर येणे', 'भोवळ', 'दमल्यासारखे'
+        ],
+        'specialist': 'General Physician',
+        'content': {
+            'en': {
+                'title': 'Mild Weakness, Fatigue & Dizziness Care',
+                'remedies': [
+                    'Sit or lie down safely immediately if feeling dizzy, keeping your legs slightly raised for a few minutes.',
+                    'Drink ORS, fresh lemon water with a pinch of salt and sugar, or coconut water right away to restore electrolytes.',
+                    'Eat regular balanced meals rich in iron and protein (soaked dates, jaggery-roasted chana, spinach, dal, eggs/paneer).',
+                    'Ensure 7–8 hours of quality sleep and avoid standing up suddenly from bed.'
+                ],
+                'duration_days': '2 to 3 days',
+                'duration_guidance': 'Follow hydration, nutrition, and rest for 2 to 3 days. If weakness or dizzy spells persist beyond 3 days, get hemoglobin/sugar checked by a doctor.',
+                'doctor_signs': [
+                    'Fainting / loss of consciousness, chest pain, or palpitations (call 108 immediately)',
+                    'Sudden spinning room sensation with vomiting, double vision, or slurred speech',
+                    'Extreme paleness, breathlessness on climbing a few steps, or dark stools (severe anemia check)',
+                    'Known diabetes with trembling and sweating (possible low blood sugar — check immediately)'
+                ],
+                'safety_note': 'Never drive or operate machinery while experiencing dizziness.',
+                'cta': 'Consult General Physician'
+            },
+            'hi': {
+                'title': 'कमजोरी, थकान और हल्के चक्कर के उपाय',
+                'remedies': [
+                    'चक्कर महसूस होते ही तुरंत सुरक्षित बैठ या लेट जाएं और पैरों को थोड़ा ऊंचा रखें।',
+                    'तुरंत ORS, नींबू-नमक-चीनी पानी या नारियल पानी पिएं ताकि शरीर में पानी व खनिज संतुलन बने।',
+                    'आयरन व प्रोटीन युक्त संतुलित आहार लें: भीगे खजूर, गुड़-चना, पालक, दाल व दूध/पनीर।',
+                    'रोज 7–8 घंटे पूरी नींद लें और बिस्तर से अचानक झटके से न उठें।'
+                ],
+                'duration_days': '2 से 3 दिन',
+                'duration_guidance': 'यह देखभाल 2 से 3 दिन करें। यदि 3 दिन में कमजोरी या चक्कर बंद न हों, तो हीमोग्लोबिन व शुगर जांच के लिए डॉक्टर को दिखाएं।',
+                'doctor_signs': [
+                    'बेहोशी आना, सीने में दर्द या दिल की धड़कन बहुत तेज होना (तुरंत 108 कॉल करें)',
+                    'सिर घूमने के साथ उल्टी, धुंधला दिखना या बोलने में कठिनाई होना',
+                    'चेहरा बहुत पीला पड़ना या थोड़ी सी सीढ़ी चढ़ते ही सांस फूलना',
+                    'डायबिटीज मरीज को कंपकंपी और ठंडा पसीना आना (तुरंत शुगर जांचें)'
+                ],
+                'safety_note': 'चक्कर आते समय वाहन बिल्कुल न चलाएं और सीढ़ियां चढ़ने से बचें।',
+                'cta': 'जनरल फिजिशियन से मिलें'
+            },
+            'mr': {
+                'title': 'अशक्तपणा, थकवा आणि चक्कर येण्यावर उपाय',
+                'remedies': [
+                    'चक्कर येत असल्यास लगेच सुरक्षित बसा किंवा आडवे व्हा आणि पाय काही मिनिटे थोडे उंच ठेवा.',
+                    'तात्काळ ORS, मीठ-साखर-लिंबू सरबत किंवा नारळपाणी प्या.',
+                    'लोह व प्रथिनयुक्त आहार घ्या: भिजवलेले खजूर, गूळ-फुटाणे, पालक, वरण-भात, दूध/पनीर किंवा अंडी.',
+                    'दररोज ७–८ तास शांत झोप घ्या आणि अंथरुणातून अचानक उठू नका.'
+                ],
+                'duration_days': '२ ते ३ दिवस',
+                'duration_guidance': 'ही काळजी २ ते ३ दिवस घ्या. ३ दिवसांनंतरही अशक्तपणा किंवा चक्कर राहिल्यास रक्त (Hb/साखर) तपासणीसाठी डॉक्टरांना भेटा.',
+                'doctor_signs': [
+                    'भोवळ येऊन बेशुद्ध पडणे, छातीत दुखणे किंवा धडधड वाढणे (तात्काळ १०८ वर कॉल करा)',
+                    'डोके गरगरण्यासोबत उलट्या, धूसर दिसणे किंवा बोलताना अडखळणे',
+                    'त्वचा खूप फिकट दिसणे किंवा थोड्या पायऱ्या चढल्यावरही दम लागणे',
+                    'मधुमेह रुग्णाला थरथर सुटणे व घाम येणे (रक्तातील साखर तपासा)'
+                ],
+                'safety_note': 'चक्कर येत असताना वाहन चालवू नका आणि उंचावर काम करू नका.',
+                'cta': 'जनरल फिजिशियन शोधा'
+            }
+        }
+    },
+    {
+        'id': 'ear_pain',
+        'keywords': [
+            'ear pain', 'earache', 'ear ache', 'blocked ear', 'ear ringing', 'kaan dard', 'kan dukhi',
+            'कान दर्द', 'कान में दर्द', 'कान बंद', 'कान दुखणे', 'कानात दुख', 'कान ठणकणे'
+        ],
+        'specialist': 'General Physician',
+        'content': {
+            'en': {
+                'title': 'Mild Earache & Blocked Ear Comfort Care',
+                'remedies': [
+                    'Apply a clean warm washcloth (slightly warm, NOT hot) against the outer ear for 10–15 minutes to ease soreness.',
+                    'Keep the head elevated while resting to help Eustachian tube drainage (especially if paired with cold).',
+                    'Do warm saltwater gargles if throat discomfort or nasal congestion is present.',
+                    'Keep the ear dry during baths and strictly avoid inserting cotton buds, hairpins, or oil drops.'
+                ],
+                'duration_days': '1 to 2 days',
+                'duration_guidance': 'Use external warm compresses for 1 to 2 days. If earache persists beyond 48 hours or worsens, see a doctor / ENT.',
+                'doctor_signs': [
+                    'Fluid, pus, or blood draining from the ear canal',
+                    'Fever, hearing loss, or severe swelling/redness behind the ear',
+                    'Dizziness or loss of balance along with earache',
+                    'Ear pain in a young child or pain not easing after 48 hours'
+                ],
+                'safety_note': 'Never pour homemade oil, garlic, or unprescribed drops inside the ear canal if the eardrum might be infected.',
+                'cta': 'Consult Doctor / ENT'
+            },
+            'hi': {
+                'title': 'हल्के कान दर्द और बंद कान की देखभाल',
+                'remedies': [
+                    'बाहरी कान पर साफ गुनगुने (ज्यादा गर्म नहीं) कपड़े से 10–15 मिनट हल्की सिकाई करें।',
+                    'सोते समय सिर थोड़ा ऊंचा रखें ताकि सर्दी/जुकाम के कारण बंद कान खुल सके।',
+                    'यदि गले में खराश या जुकाम है तो गुनगुने नमक पानी से गरारे करें।',
+                    'नहाते समय कान सूखा रखें और कान में रुई, तीली या बिना सलाह तेल न डालें।'
+                ],
+                'duration_days': '1 से 2 दिन',
+                'duration_guidance': 'बाहरी हल्की सिकाई 1 से 2 दिन करें। यदि 48 घंटे में दर्द न घटे या बढ़े, तो डॉक्टर (ENT) को अवश्य दिखाएं।',
+                'doctor_signs': [
+                    'कान से पानी, मवाद या खून जैसा रिसाव होना',
+                    'तेज बुखार, कम सुनाई देना या कान के पीछे सूजन व लालिमा',
+                    'कान दर्द के साथ चक्कर या संतुलन बिगड़ना',
+                    'छोटे बच्चे को कान में दर्द होना या 48 घंटे से अधिक दर्द रहना'
+                ],
+                'safety_note': 'बिना डॉक्टर की जांच के कान में सरसों/लहसुन का तेल या कोई भी ड्रॉप बिल्कुल न डालें।',
+                'cta': 'डॉक्टर से सलाह लें'
+            },
+            'mr': {
+                'title': 'सौम्य कानदुखी आणि कान बंद होण्यावर काळजी',
+                'remedies': [
+                    'कानाच्या बाहेरील बाजूला कोमट कापडाने (जास्त गरम नको) १०–१५ मिनिटे हलका शेक घ्या.',
+                    'सर्दीमुळे कान बंद वाटत असल्यास झोपताना डोके थोडे उंच ठेवा.',
+                    'घसा खवखवत असल्यास कोमट मीठाच्या पाण्याने गुळण्या करा.',
+                    'अंघोळ करताना कानात पाणी जाणार नाही याची काळजी घ्या आणि कानात काडी किंवा तेल अजिबात टाकू नका.'
+                ],
+                'duration_days': '१ ते २ दिवस',
+                'duration_guidance': 'बाहेरील कोमट शेक १ ते २ दिवस घ्या. ४८ तासांत कानदुखी कमी न झाल्यास डॉक्टरांना (ENT) दाखवा.',
+                'doctor_signs': [
+                    'कानातून पाणी, पू किंवा रक्त बाहेर येणे',
+                    'ताप येणे, ऐकू कमी येणे किंवा कानामागे सूज व लालसरपणा दिसणे',
+                    'कानदुखीसोबत चक्कर येणे',
+                    'लहान मुलांच्या कानात दुखणे किंवा ४८ तासांपेक्षा जास्त त्रास राहणे'
+                ],
+                'safety_note': 'डॉक्टरांच्या तपासणीशिवाय कानात घरगुती तेल किंवा लसूण-तेल कधीही टाकू नका.',
+                'cta': 'डॉक्टरांचा सल्ला घ्या'
+            }
+        }
+    },
+    {
+        'id': 'mouth_ulcer',
+        'keywords': [
+            'mouth ulcer', 'mouth ulcers', 'canker sore', 'ulcer in mouth', 'tond ale', 'tond yene',
+            'muh ke chhale', 'chhale', 'मुंह के छाले', 'छाले', 'तोंड येणे', 'तोंडात फोड', 'जिव्हेवर फोड'
+        ],
+        'specialist': 'General Physician',
+        'content': {
+            'en': {
+                'title': 'Mouth Ulcers (Canker Sores) Soothing Care',
+                'remedies': [
+                    'Rinse gently with cool water, plain baking-soda water (1/2 tsp in half glass water), or lukewarm saltwater 2–3 times daily.',
+                    'Apply a tiny amount of pure honey, coconut oil, or plain ghee directly on the clean ulcer to coat and soothe pain.',
+                    'Drink cool buttermilk (chaas), coconut water, and eat soft non-spicy foods (curd rice, banana).',
+                    'Avoid very hot drinks, chilies, citrus sour fruits, and crunchy chips until healed.'
+                ],
+                'duration_days': '4 to 7 days',
+                'duration_guidance': 'Follow soothing rinses and soft cooling diet for 4 to 7 days. Most simple ulcers heal within a week; visit a doctor if an ulcer lasts beyond 10–14 days.',
+                'doctor_signs': [
+                    'Any ulcer that fails to heal within 10–14 days or keeps growing larger',
+                    'High fever, severe trouble swallowing, or spreading ulcers inside throat/gums',
+                    'Unusually painful recurrent ulcers (may need Vitamin B12 / iron testing)',
+                    'Hard painless lump or bleeding sore in the mouth'
+                ],
+                'safety_note': 'Use a soft-bristled toothbrush gently around sore spots.',
+                'cta': 'Consult General Physician'
+            },
+            'hi': {
+                'title': 'मुंह के छालों (Mouth Ulcers) से राहत के उपाय',
+                'remedies': [
+                    'आधे गिलास पानी में आधा चम्मच बेकिंग सोडा या हल्का नमक मिलाकर दिन में 2–3 बार कुल्ले करें।',
+                    'छालों पर शुद्ध नारियल तेल, देसी घी या थोड़ा शहद हल्के से लगाएं जिससे जलन कम हो।',
+                    'ठंडा छाछ, नारियल पानी पिएं और बिना मिर्च वाला नरम भोजन (दही-चावल, केला) खाएं।',
+                    'छाले ठीक होने तक चाय-कॉफी, खट्टी व तीखी-तली चीजें न खाएं।'
+                ],
+                'duration_days': '4 से 7 दिन',
+                'duration_guidance': 'यह देखभाल 4 से 7 दिन करें। सामान्य छाले 1 हफ्ते में ठीक हो जाते हैं; यदि 10–14 दिन में न भरें, तो डॉक्टर को दिखाएं।',
+                'doctor_signs': [
+                    '10–14 दिन से अधिक समय तक छाला ठीक न होना या लगातार बढ़ना',
+                    'छालों के साथ तेज बुखार आना या निगलने में भारी कठिनाई',
+                    'हर महीने बार-बार छाले होना (विटामिन B12 या आयरन जांच जरूरी)',
+                    'मुंह में सख्त गांठ या छाले से लगातार खून आना'
+                ],
+                'safety_note': 'मुलायम ब्रश का उपयोग करें और छाले पर रगड़ से बचें।',
+                'cta': 'डॉक्टर से मिलें'
+            },
+            'mr': {
+                'title': 'तोंड येणे (तोंडातील फोड) घरगुती उपाय',
+                'remedies': [
+                    'अर्ध्या ग्लास पाण्यात चिमूटभर खाण्याचा सोडा किंवा थोडे मीठ टाकून दिवसातून २–३ वेळा हलक्या गुळण्या करा.',
+                    'फोडावर शुद्ध खोबरेल तेल, साजूक तूप किंवा थोडा मध लावल्यास जळजळ कमी होते.',
+                    'थंड ताक, नारळपाणी प्या आणि तिखट नसलेला मऊ आहार (दही-भात, केळे) घ्या.',
+                    'बरे होईपर्यंत कडक, अति गरम, आंबट आणि मसालेदार पदार्थ टाळा.'
+                ],
+                'duration_days': '४ ते ७ दिवस',
+                'duration_guidance': 'हा थंड आहार आणि गुळण्या ४ ते ७ दिवस करा. १०–१४ दिवसांत फोड न भरल्यास डॉक्टरांना दाखवा.',
+                'doctor_signs': [
+                    '१०–१४ दिवसांपेक्षा जास्त काळ फोड कायम राहणे किंवा वाढणे',
+                    'सोबत ताप येणे किंवा गिळताना खूप त्रास होणे',
+                    'वारंवार तोंड येणे (व्हिटॅमिन B12 किंवा लोहाची कमतरता तपासणे आवश्यक)',
+                    'तोंडात कडक गाठ जाणवणे किंवा फोडातून रक्त येणे'
+                ],
+                'safety_note': 'मऊ टूथब्रश वापरा आणि फोडांना इजा होऊ देऊ नका.',
+                'cta': 'डॉक्टरांचा सल्ला घ्या'
+            }
+        }
+    },
+    {
+        'id': 'urinary_burning',
+        'keywords': [
+            'urinary burning', 'burning urine', 'painful urination', 'uti', 'peshab mein jalan',
+            'laghvi', 'पेशाब में जलन', 'लघवीला जळजळ', 'लघवी जळजळ', 'लघवीला त्रास'
+        ],
+        'specialist': 'General Physician',
+        'content': {
+            'en': {
+                'title': 'Mild Urinary Burning & Hydration Support',
+                'remedies': [
+                    'Drink plenty of clean plain water (8–12 glasses daily) plus coconut water or barley water to flush bacteria and dilute urine.',
+                    'Never hold urine — empty your bladder completely whenever you feel the urge.',
+                    'Drink unsweetened cranberry juice or cooling coriander-seed (dhaniya) soaked water.',
+                    'Maintain clean, dry personal hygiene with loose cotton undergarments and avoid coffee/spicy/fizzy drinks.'
+                ],
+                'duration_days': '1 to 2 days',
+                'duration_guidance': 'Hydrate well for 24 to 48 hours. Because urinary burning often indicates a urinary tract infection (UTI) needing targeted urine testing, visit a doctor if not fully relieved within 2 days.',
+                'doctor_signs': [
+                    'Fever, chills, nausea/vomiting, or pain in lower back / side (possible kidney infection — see doctor same day)',
+                    'Blood visible in urine (pink/red/cloudy foul-smelling urine)',
+                    'Severe lower pelvic pain or inability to pass urine',
+                    'Burning lasting more than 48 hours or occurring during pregnancy'
+                ],
+                'safety_note': 'Do not take leftover antibiotics without a urine routine/culture test.',
+                'cta': 'Consult General Physician'
+            },
+            'hi': {
+                'title': 'पेशाब में हल्की जलन के लिए पानी व देखभाल',
+                'remedies': [
+                    'दिन में 8–12 गिलास सादा पानी, नारियल पानी या जौ (Barley) का पानी पिएं ताकि संक्रमण बाहर निकल सके।',
+                    'पेशाब कभी न रोकें — दबाव महसूस होते ही बाथरूम जाएं।',
+                    'रात भर भिगोए धनिया के बीजों का पानी या बिना चीनी वाला छाछ पिएं।',
+                    'सूती व साफ अंडरगारमेंट्स पहनें और कॉफी, सोडा व तेज मिर्च से बचें।'
+                ],
+                'duration_days': '1 से 2 दिन',
+                'duration_guidance': '24 से 48 घंटे भरपूर पानी पिएं। पेशाब में जलन अक्सर UTI संक्रमण से होती है — यदि 2 दिन में पूरी राहत न मिले, तो पेशाब की जांच के लिए डॉक्टर से मिलें।',
+                'doctor_signs': [
+                    'बुखार, ठंड लगना, उल्टी या कमर के पीछे/बगल में दर्द (तुरंत डॉक्टर को दिखाएं)',
+                    'पेशाब में खून आना या बहुत गाढ़ा/बदबूदार पेशाब',
+                    'पेशाब रुक जाना या पेट के निचले हिस्से में तेज दर्द',
+                    '48 घंटे से अधिक जलन रहना या गर्भावस्था में यह लक्षण होना'
+                ],
+                'safety_note': 'बिना यूरिन टेस्ट और डॉक्टर की सलाह के पुरानी एंटीबायोटिक न खाएं।',
+                'cta': 'डॉक्टर से परामर्श लें'
+            },
+            'mr': {
+                'title': 'लघवीला सौम्य जळजळ होत असल्यास काळजी',
+                'remedies': [
+                    'दिवसातून ८–१२ ग्लास स्वच्छ पाणी, नारळपाणी किंवा धणे भिजवलेले पाणी भरपूर प्या.',
+                    'लघवी कधीही रोखून ठेवू नका — वेळोवेळी लघवीला जा.',
+                    'थंड ताक किंवा जिरे-धणे उकळून थंड केलेले पाणी प्या.',
+                    'सैल सुती कपडे वापरा, स्वच्छता राखा आणि चहा-कॉफी, कोल्ड्रिंक्स व तिखट पदार्थ टाळा.'
+                ],
+                'duration_days': '१ ते २ दिवस',
+                'duration_guidance': '२४ ते ४८ तास भरपूर पाणी प्या. लघवीत जळजळ अनेकदा UTI संसर्गामुळे असते — २ दिवसांत पूर्ण बरे न वाटल्यास लघवी तपासणीसाठी डॉक्टरांना भेटा.',
+                'doctor_signs': [
+                    'ताप, थंडी वाजणे, उलट्या किंवा पाठीच्या कंबरेत दुखणे (आजच डॉक्टरांना दाखवा)',
+                    'लघवीतून रक्त पडणे किंवा खूप गढूळ व दुर्गंधीयुक्त लघवी होणे',
+                    'लघवी अडकणे किंवा ओटीपोटात तीव्र वेदना होणे',
+                    '४८ तासांपेक्षा जास्त जळजळ राहणे किंवा गर्भवती असताना त्रास होणे'
+                ],
+                'safety_note': 'तपासणीशिवाय कोणतीही जुनी अँटीबायोटिक गोळी घेऊ नका.',
+                'cta': 'डॉक्टरांचा सल्ला घ्या'
+            }
+        }
+    },
+    {
+        'id': 'period_pain',
+        'keywords': [
+            'period pain', 'menstrual cramps', 'menstrual pain', 'period cramps', 'mahavari', 'pali dukh',
+            'पीरियड दर्द', 'मासिक धर्म', 'मासिक पाळी', 'पाळीतील पोटदुखी'
+        ],
+        'specialist': 'General Physician',
+        'content': {
+            'en': {
+                'title': 'Menstrual Cramps (Period Pain) Comfort Care',
+                'remedies': [
+                    'Place a warm heating pad or hot water bag over your lower belly or lower back for 15–20 minutes.',
+                    'Sip warm ginger-ajwain herbal tea or warm water and stay well hydrated to reduce bloating cramps.',
+                    'Try gentle relaxation or light stretching/walking, and rest well.',
+                    'Choose warm nutritious meals and limit excessive salt, caffeine, and cold fizzy drinks.'
+                ],
+                'duration_days': '2 to 3 days',
+                'duration_guidance': 'Follow warmth and rest remedies during the first 2 to 3 days of flow. If pain disrupts daily activities every cycle or fails to ease after 3 days, consult a doctor.',
+                'doctor_signs': [
+                    'Very heavy bleeding soaking a pad every 1–2 hours or passing large clots',
+                    'Severe sudden cramping that does not ease with heat/rest or occurs outside periods',
+                    'Fever, foul-smelling discharge, or fainting / extreme dizziness',
+                    'Pain progressively worsening cycle after cycle (consult Gynecologist / Physician)'
+                ],
+                'safety_note': 'Ensure heating pads are wrapped comfortably to avoid skin burns.',
+                'cta': 'Consult Doctor / Gynecologist Care'
+            },
+            'hi': {
+                'title': 'मासिक धर्म (पीरियड्स) के दर्द से राहत के उपाय',
+                'remedies': [
+                    'पेट के निचले हिस्से या कमर पर 15–20 मिनट गुनगुने पानी की थैली से सिकाई करें।',
+                    'अदरक या अजवाइन वाली गुनगुनी हर्बल चाय और पर्याप्त सादा पानी पिएं।',
+                    'हल्की स्ट्रेचिंग या धीमी वॉक करें और शरीर को पर्याप्त आराम दें।',
+                    'गर्म व पौष्टिक भोजन लें तथा ज्यादा नमक, कॉफी व कोल्ड ड्रिंक्स से बचें।'
+                ],
+                'duration_days': '2 से 3 दिन',
+                'duration_guidance': 'माहवारी के शुरुआती 2 से 3 दिन यह सिकाई और आराम करें। यदि हर महीने बहुत तेज दर्द हो या 3 दिन बाद भी कम न हो, तो डॉक्टर से मिलें।',
+                'doctor_signs': [
+                    'बहुत अधिक रक्तस्राव (हर 1–2 घंटे में पैड भर जाना या बड़े थक्के आना)',
+                    'असहनीय दर्द जो सिकाई से कम न हो या पीरियड्स के बिना भी रहे',
+                    'तेज बुखार, दुर्गंधयुक्त स्राव या चक्कर व बेहोशी महसूस होना',
+                    'हर चक्र में दर्द का लगातार बढ़ते जाना (स्त्री रोग विशेषज्ञ से जांच कराएं)'
+                ],
+                'safety_note': 'गर्म पानी की थैली को सीधे त्वचा पर ज्यादा गर्म न रखें, कपड़े में लपेटें।',
+                'cta': 'डॉक्टर से सलाह लें'
+            },
+            'mr': {
+                'title': 'मासिक पाळीतील पोटदुखीवर आरामदायी उपाय',
+                'remedies': [
+                    'ओटीपोटावर किंवा कंबरेवर १५–२० मिनिटे गरम पाण्याच्या पिशवीने हलका शेक घ्या.',
+                    'आले किंवा ओवा टाकलेला कोमट काढा आणि भरपूर पाणी प्या.',
+                    'हलके स्ट्रेचिंग किंवा शांत विश्रांती घ्या.',
+                    'गरम, पौष्टिक आहार घ्या आणि जास्त मीठ, कॉफी व थंड सोडा पेये टाळा.'
+                ],
+                'duration_days': '२ ते ३ दिवस',
+                'duration_guidance': 'पाळीच्या पहिल्या २ ते ३ दिवसांत हा शेक आणि विश्रांती घ्या. दर महिन्याला असह्य वेदना होत असतील किंवा ३ दिवसांनंतरही न थांबल्यास डॉक्टरांना भेटा.',
+                'doctor_signs': [
+                    'खूप जास्त रक्तस्राव (दर १–२ तासांनी पॅड बदलावा लागणे किंवा मोठ्या गाठी पडणे)',
+                    'असह्य वेदना ज्या शेकानेही कमी होत नाहीत',
+                    'ताप येणे, दुर्गंधीयुक्त स्त्राव किंवा चक्कर येऊन भोवळ येणे',
+                    'दर महिन्याला त्रास वाढत जाणे (स्त्रीरोग तज्ज्ञांचा सल्ला घ्या)'
+                ],
+                'safety_note': 'गरम पाण्याची पिशवी कापडात गुंडाळून वापरा जेणेकरून त्वचेला चटका बसणार नाही.',
+                'cta': 'डॉक्टरांचा सल्ला घ्या'
+            }
+        }
+    },
+    {
+        'id': 'insomnia',
+        'keywords': [
+            'insomnia', 'cannot sleep', 'cant sleep', 'lack of sleep', 'sleeplessness', 'sleep problem',
+            'nind nahi', 'zop yet nahi', 'नींद नहीं', 'निद्रानाश', 'झोप येत नाही', 'झोपेची समस्या'
+        ],
+        'specialist': 'General Physician',
+        'content': {
+            'en': {
+                'title': 'Sleeplessness (Insomnia) & Sleep Hygiene',
+                'remedies': [
+                    'Turn off phones, TV, and bright screens at least 45–60 minutes before bedtime.',
+                    'Sip a cup of warm milk (with a pinch of nutmeg/jaiphal) or soothing chamomile tea 30 minutes before sleep.',
+                    'Practice slow deep breathing (inhale 4s, hold 4s, exhale 6s) and wash feet with lukewarm water before lying down.',
+                    'Avoid tea, coffee, heavy dinners, and daytime naps after 3 PM.'
+                ],
+                'duration_days': '5 to 7 days',
+                'duration_guidance': 'Follow consistent sleep hygiene every night for 5 to 7 days. If sleeplessness lasts beyond 1–2 weeks or causes severe daytime exhaustion, consult a doctor.',
+                'doctor_signs': [
+                    'Insomnia persisting past 2 weeks and disrupting work or daily safety',
+                    'Loud snoring with gasping/choking episodes during sleep (sleep apnea check)',
+                    'Persistent sadness, panic, or racing anxious thoughts',
+                    'Restless legs or nighttime pain waking you repeatedly'
+                ],
+                'safety_note': 'Never take sleeping pills without a physician prescription.',
+                'cta': 'Consult Doctor'
+            },
+            'hi': {
+                'title': 'नींद न आने (अनिद्रा) के घरेलू उपाय',
+                'remedies': [
+                    'सोने से 45–60 मिनट पहले मोबाइल, टीवी और तेज रोशनी बंद कर दें।',
+                    'सोने से 30 मिनट पहले हल्का गुनगुना दूध (चुटकी भर जायफल डालकर) या हर्बल चाय लें।',
+                    'बिस्तर पर जाने से पहले गुनगुने पानी से पैर धोएं और 5 मिनट गहरी धीमी सांस लेने का अभ्यास करें।',
+                    'दोपहर 3 बजे के बाद चाय-कॉफी और रात में बहुत भारी भोजन से बचें।'
+                ],
+                'duration_days': '5 से 7 दिन',
+                'duration_guidance': 'नियमित सोने का समय रखकर 5 से 7 दिन यह दिनचर्या अपनाएं। यदि 1–2 सप्ताह से अधिक नींद न आए, तो डॉक्टर से परामर्श लें।',
+                'doctor_signs': [
+                    '2 सप्ताह से अधिक समय तक अनिद्रा रहना और दिन में भारी थकान होना',
+                    'नींद में तेज खर्राटों के साथ अचानक सांस रुकने या दम घुटने जैसा लगना',
+                    'लगातार उदासी, घबराहट या बहुत अधिक मानसिक तनाव रहना',
+                    'रात में पैरों में बेचैनी या दर्द के कारण बार-बार नींद खुलना'
+                ],
+                'safety_note': 'बिना डॉक्टर की सलाह के नींद की कोई भी गोली न लें।',
+                'cta': 'डॉक्टर से परामर्श लें'
+            },
+            'mr': {
+                'title': 'झोप न येण्यावर (निद्रानाश) घरगुती उपाय',
+                'remedies': [
+                    'झोपण्यापूर्वी ४५–६० मिनिटे मोबाईल, टीव्ही आणि प्रखर उजेड बंद करा.',
+                    'झोपण्यापूर्वी ३० मिनिटे कोमट दूध (चिमूटभर जायफळ घालून) किंवा शांत हर्बल काढा घ्या.',
+                    'झोपताना पाय कोमट पाण्याने धुवा आणि ५ मिनिटे दीर्घ व संथ श्वासोच्छ्वास करा.',
+                    'दुपारी ३ नंतर चहा-कॉफी घेणे आणि रात्री खूप उशिरा जड जेवण करणे टाळा.'
+                ],
+                'duration_days': '५ ते ७ दिवस',
+                'duration_guidance': 'ही झोपेची शिस्त ५ ते ७ दिवस पाळा. १–२ आठवड्यांपेक्षा जास्त दिवस झोप येत नसल्यास डॉक्टरांचा सल्ला घ्या.',
+                'doctor_signs': [
+                    '२ आठवड्यांपेक्षा जास्त झोप न येणे आणि दिवसा थकवा जाणवणे',
+                    'झोपेत मोठ्या घोरण्यासोबत श्वास अडखळल्यासारखे वाटणे',
+                    'सतत उदास वाटणे, भीती किंवा अति मानसिक ताण जाणवणे',
+                    'रात्री पायांत अस्वस्थता किंवा दुखण्यामुळे वारंवार जाग येणे'
+                ],
+                'safety_note': 'डॉक्टरांच्या सल्ल्याशिवाय झोपेच्या गोळ्या कधीही घेऊ नका.',
+                'cta': 'डॉक्टरांचा सल्ला घ्या'
+            }
+        }
+    },
+    {
+        'id': 'minor_wound',
+        'keywords': [
+            'minor cut', 'small cut', 'scrape', 'scratch', 'minor wound', 'bruise',
+            'खरचटणे', 'किरकोळ जखम', 'हल्की चोट', 'खरोंच'
+        ],
+        'specialist': 'General Physician',
+        'content': {
+            'en': {
+                'title': 'Minor Cut, Scrape & Bruise First Aid',
+                'remedies': [
+                    'Wash your hands first, then rinse the minor cut gently under cool clean running water to remove dirt.',
+                    'Press gently with clean sterile gauze or cloth for 5–10 minutes until mild oozing stops.',
+                    'Keep the area clean, apply a simple soothing antiseptic cream or thin petroleum jelly layer, and cover with a clean bandage.',
+                    'Apply a wrapped cool pack for 15 minutes over closed bruises to limit swelling.'
+                ],
+                'duration_days': '3 to 5 days',
+                'duration_guidance': 'Keep clean and change dressing daily for 3 to 5 days. If healing stalls or redness spreads, see a doctor.',
+                'doctor_signs': [
+                    'Deep/gaping cut needing stitches or bleeding that fails to stop after 10 minutes of firm pressure (go to ER / call 108)',
+                    'Spreading redness, warmth, swelling, pus, or fever (signs of infection)',
+                    'Wound caused by a rusty/dirty metal object or animal bite (requires Tetanus / Rabies doctor visit immediately)',
+                    'Numbness or trouble moving nearby fingers/toes'
+                ],
+                'safety_note': 'Never apply turmeric powder, mud, or ash inside an open wound as it can cause infection.',
+                'cta': 'Consult Doctor / Clinic'
+            },
+            'hi': {
+                'title': 'हल्की चोट, खरोंच और छोटे घाव की प्राथमिक देखभाल',
+                'remedies': [
+                    'पहले हाथ धोएं, फिर खरोंच या छोटे कट को साफ बहते ठंडे पानी से धोकर मिट्टी साफ करें।',
+                    'साफ रुई या पट्टी से 5–10 मिनट हल्का दबाव देकर हल्का रक्तस्राव रोकें।',
+                    'साधारण एंटीसेप्टिक क्रीम लगाकर साफ पट्टी बांधें और रोज पट्टी बदलें।',
+                    'नील पड़ने या बंद गुम चोट पर कपड़े में लिपटी बर्फ से 15 मिनट सिकाई करें।'
+                ],
+                'duration_days': '3 से 5 दिन',
+                'duration_guidance': '3 से 5 दिन रोज साफ-सफाई व पट्टी करें। यदि लालिमा बढ़े या घाव न भरे, तो डॉक्टर को दिखाएं।',
+                'doctor_signs': [
+                    'गहरा कट जिसमें टांकों की जरूरत हो या 10 मिनट दबाने पर भी खून न रुके (तुरंत अस्पताल जाएं)',
+                    'घाव के चारों ओर सूजन, लालिमा, गर्माहट, मवाद या बुखार आना',
+                    'जंग लगे लोहे से कट या जानवर के काटने का घाव (तुरंत टिटनेस/रेबीज टीका लगवाएं)',
+                    'चोट के पास सुन्नपन या उंगलियां हिलाने में परेशानी'
+                ],
+                'safety_note': 'खुले घाव में हल्दी, राख या मिट्टी बिल्कुल न भरें — इससे संक्रमण हो सकता है।',
+                'cta': 'डॉक्टर से मिलें'
+            },
+            'mr': {
+                'title': 'किरकोळ जखम, खरचटणे व मुकामार प्रथमोपचार',
+                'remedies': [
+                    'आधी हात स्वच्छ धुवा, नंतर जखम वाहत्या स्वच्छ थंड पाण्याने धुऊन माती व कचरा साफ करा.',
+                    'स्वच्छ कापडाने किंवा गॉझने ५–१० मिनिटे हलका दाब देऊन रक्त थांबवा.',
+                    'साधी जंतुनाशक क्रीम लावून स्वच्छ पट्टी बांधा आणि दररोज पट्टी बदला.',
+                    'त्वचेखाली मुकामार/सूज असल्यास कापडात गुंडाळलेल्या बर्फाने १५ मिनिटे शेक घ्या.'
+                ],
+                'duration_days': '३ ते ५ दिवस',
+                'duration_guidance': '३ ते ५ दिवस दररोज स्वच्छता आणि पट्टी करा. जखम बरी न झाल्यास किंवा लालसरपणा वाढल्यास डॉक्टरांना दाखवा.',
+                'doctor_signs': [
+                    'खोल जखम (टाके लागण्यासारखी) किंवा १० मिनिटे दाब देऊनही रक्त न थांबणे (तात्काळ रुग्णालयात जा)',
+                    'जखमेभोवती सूज, लालसरपणा, गरमपणा, पू किंवा ताप येणे',
+                    'गंजलेल्या लोखंडामुळे जखम होणे किंवा कुत्रा/प्राणी चावणे (त्वरित धनुर्वात/रेबीज लस घ्या)',
+                    'जखमेजवळ बधीरपणा किंवा बोटे हलवण्यास त्रास होणे'
+                ],
+                'safety_note': 'उघड्या जखमेवर हळद, माती किंवा राख लावू नका — त्यामुळे संसर्ग होऊ शकतो.',
+                'cta': 'डॉक्टरांचा सल्ला घ्या'
+            }
+        }
     }
+]
+
+
+_PAIN_STEMS = (
+    'pain', 'ache', 'hurt', 'hurting', 'throbbing', 'sore', 'burn', 'burning',
+    'dukh', 'dukhat', 'dukht', 'dukhate', 'dukhi', 'dukhav', 'dukhtay', 'dukhtoy', 'dukhte',
+    'dard', 'jaljal', 'jalan', 'khavkhav', 'kharash', 'swelling', 'sujan', 'suj',
+    'दुख', 'दर्द', 'वेदना', 'जळजळ', 'जलन', 'खवखव', 'खराश', 'सूज', 'ठणक'
+)
+
+_BODY_PART_ROUTING = [
+    (('head', 'forehead', 'skull', 'dok', 'doka', 'doke', 'doko', 'dokya', 'sir', 'sar', 'kapal', 'matha',
+      'डोक', 'डोके', 'डोकं', 'सिर', 'सर', 'माथा'), 'headache'),
+    (('throat', 'tonsil', 'ghasa', 'ghas', 'gala', 'gale', 'galaa',
+      'घसा', 'घशा', 'गला', 'गले', 'गळा'), 'cold_sore_throat'),
+    (('stomach', 'belly', 'abdomen', 'abdominal', 'tummy', 'pet', 'pot', 'pota', 'potat',
+      'पोट', 'पोटा', 'पोटात', 'पेट'), 'stomach_pain'),
+    (('tooth', 'teeth', 'gum', 'gums', 'molar', 'daat', 'dat', 'dad', 'daadh', 'dant',
+      'दात', 'दाता', 'दाढ', 'दांत', 'मसूड'), 'toothache'),
+    (('ear', 'ears', 'kaan', 'kan', 'कान', 'काना', 'कानात'), 'ear_pain'),
+    (('eye', 'eyes', 'eyelid', 'dole', 'dola', 'doly', 'aankh', 'ankh',
+      'डोळ', 'डोळे', 'आंख', 'आँख'), 'eye_strain'),
+    (('urine', 'urinary', 'pee', 'bladder', 'peshab', 'laghvi',
+      'लघवी', 'पेशाब'), 'urinary_burning'),
+    (('body', 'back', 'neck', 'shoulder', 'knee', 'knees', 'joint', 'joints', 'leg', 'arm', 'muscle',
+      'ang', 'anga', 'path', 'paath', 'kambar', 'kamar', 'gudgh', 'sandh', 'badan', 'pay', 'haat',
+      'अंग', 'पाठ', 'कंबर', 'कमर', 'गुडघ', 'सांध', 'बदन', 'पाय'), 'body_pain'),
 ]
 
 
@@ -911,12 +1478,35 @@ def _keyword_in_query(query_lower: str, keyword: str) -> bool:
     return keyword in query_lower
 
 
+def _get_remedy_by_id(condition_id: str):
+    for entry in HOME_REMEDIES_DB:
+        if entry['id'] == condition_id:
+            return entry
+    return None
+
+
 def find_home_remedy_entry(query_lower: str):
-    """Return matching condition entry from HOME_REMEDIES_DB if found."""
+    """Return matching condition entry from HOME_REMEDIES_DB via keywords or spoken body-part+pain stems."""
     for entry in HOME_REMEDIES_DB:
         for kw in entry['keywords']:
             if _keyword_in_query(query_lower, kw):
                 return entry
+
+    # Phonetic / spoken natural-speech fallback (handles Romanized Marathi/Hindi like "maz dok dukhat ahe")
+    has_symptom_stem = any(
+        (re.search(r'(?<![a-z0-9])' + re.escape(stem), query_lower) if stem.isascii() else stem in query_lower)
+        for stem in _PAIN_STEMS
+    )
+    if has_symptom_stem:
+        for part_tokens, target_id in _BODY_PART_ROUTING:
+            for tok in part_tokens:
+                matched = (
+                    re.search(r'(?<![a-z0-9])' + re.escape(tok) + r'(?![a-z0-9])', query_lower)
+                    if tok.isascii()
+                    else tok in query_lower
+                )
+                if matched:
+                    return _get_remedy_by_id(target_id)
     return None
 
 
@@ -1000,14 +1590,14 @@ def _remedy_overview_response(lang: str) -> dict:
             'response': (
                 "🌿 **सामान्य आजारांसाठी घरगुती उपाय मार्गदर्शक:**\n\n"
                 "तुम्ही मला खालीलपैकी कोणत्याही त्रासाविषयी टाइप करून किंवा **माइकने बोलून** विचारू शकता:\n"
-                "• खोकला, सर्दी, घसा दुखणे\n"
-                "• सौम्य ताप किंवा डोकेदुखी\n"
-                "• अ‍ॅसिडिटी (पित्त), गॅसेस, पोटदुखी, जुलाब, बद्धकोष्ठता\n"
-                "• अंगदुखी, पाठदुखी, मुरगळणे\n"
-                "• त्वचेवर पुरळ, डोळ्यांची जळजळ किंवा दातदुखी\n\n"
+                "• खोकला, सर्दी, घसा दुखणे, कानदुखी\n"
+                "• सौम्य ताप, डोकेदुखी, चक्कर किंवा अशक्तपणा\n"
+                "• अ‍ॅसिडिटी (पित्त), गॅसेस, पोटदुखी, उलट्या, जुलाब, बद्धकोष्ठता\n"
+                "• अंगदुखी, पाठदुखी, मुरगळणे, किरकोळ जखम\n"
+                "• त्वचेवर पुरळ, डोळ्यांची जळजळ, दातदुखी, तोंड येणे, लघवीला जळजळ, झोप न येणे\n\n"
                 "प्रत्येक त्रासासाठी मी **घरगुती उपाय**, **किती दिवस करावे**, आणि **कोणती लक्षणे दिसल्यास डॉक्टरांकडे जावे** हे सांगेन."
             ),
-            'spoken_text': "सामान्य आजारांसाठी घरगुती उपाय जाणून घेण्यासाठी मला खोकला, सर्दी, ताप, डोकेदुखी, अ‍ॅसिडिटी, जुलाब किंवा अंगदुखी यापैकी कोणताही त्रास सांगा. मी किती दिवस उपाय करावे आणि डॉक्टरांकडे कधी जावे हे ही सांगेन.",
+            'spoken_text': "सामान्य आजारांसाठी घरगुती उपाय जाणून घेण्यासाठी मला खोकला, सर्दी, ताप, डोकेदुखी, अ‍ॅसिडिटी, उलट्या, जुलाब, कानदुखी किंवा अंगदुखी यापैकी कोणताही त्रास सांगा. मी किती दिवस उपाय करावे आणि डॉक्टरांकडे कधी जावे हे ही सांगेन.",
             'action_link': '/doctors',
             'action_text': 'तज्ज्ञ डॉक्टर पहा'
         }
@@ -1017,14 +1607,14 @@ def _remedy_overview_response(lang: str) -> dict:
             'response': (
                 "🌿 **सामान्य बीमारियों के लिए घरेलू उपाय गाइड:**\n\n"
                 "आप नीचे दी गई किसी भी समस्या के बारे में लिखकर या **आवाज (माइक) से बोलकर** पूछ सकते हैं:\n"
-                "• खांसी, सर्दी-जुकाम, गले में खराश\n"
-                "• हल्का बुखार या सिरदर्द\n"
-                "• एसिडिटी, गैस, पेट दर्द, लूज मोशन (दस्त), कब्ज\n"
-                "• कमर/बदन दर्द या हल्की मोच\n"
-                "• त्वचा की खुजली, आंखों में जलन या दांत दर्द\n\n"
+                "• खांसी, सर्दी-जुकाम, गले में खराश, कान दर्द\n"
+                "• हल्का बुखार, सिरदर्द, चक्कर या कमजोरी\n"
+                "• एसिडिटी, गैस, पेट दर्द, उल्टी, लूज मोशन (दस्त), कब्ज\n"
+                "• कमर/बदन दर्द, हल्की मोच, छोटी चोट\n"
+                "• त्वचा की खुजली, आंखों में जलन, दांत दर्द, मुंह के छाले, पेशाब में जलन, अनिद्रा\n\n"
                 "मैं आपको हर समस्या के **सुरक्षित घरेलू उपाय**, **कितने दिन तक करना है**, और **किन लक्षणों पर डॉक्टर को दिखाना है** यह बताऊंगा।"
             ),
-            'spoken_text': "सामान्य बीमारियों के घरेलू उपाय जानने के लिए मुझे खांसी, सर्दी, बुखार, सिरदर्द, एसिडिटी, दस्त या बदन दर्द में से किसी भी लक्षण के बारे में बताएं। मैं उपाय कितने दिन करें और कब डॉक्टर के पास जाएं, यह भी बताऊंगा।",
+            'spoken_text': "सामान्य बीमारियों के घरेलू उपाय जानने के लिए मुझे खांसी, सर्दी, बुखार, सिरदर्द, एसिडिटी, उल्टी, दस्त, कमजोरी या बदन दर्द में से किसी भी लक्षण के बारे में बताएं। मैं उपाय कितने दिन करें और कब डॉक्टर के पास जाएं, यह भी बताऊंगा।",
             'action_link': '/doctors',
             'action_text': 'डॉक्टर खोजें'
         }
@@ -1034,14 +1624,14 @@ def _remedy_overview_response(lang: str) -> dict:
             'response': (
                 "🌿 **Home Remedies & Doctor Care Guide:**\n\n"
                 "Type or **speak using the microphone** about any everyday symptom such as:\n"
-                "• Cough, Common Cold, Sore Throat\n"
-                "• Mild Fever or Headache\n"
-                "• Acidity, Gas, Diarrhea, Stomach Pain, Constipation\n"
-                "• Body Ache, Back Pain, Minor Sprain\n"
-                "• Skin Rash, Eye Strain, or Toothache\n\n"
+                "• Cough, Common Cold, Sore Throat, Earache\n"
+                "• Mild Fever, Headache, Weakness, or Dizziness\n"
+                "• Acidity, Gas, Stomach Pain, Vomiting, Diarrhea, Constipation\n"
+                "• Body Ache, Back Pain, Minor Sprain, Minor Cut\n"
+                "• Skin Rash, Eye Strain, Toothache, Mouth Ulcers, Urinary Burning, or Insomnia\n\n"
                 "For each condition, I will tell you **step-by-step home remedies**, **how many days to follow them**, and **exact warning signs to visit a doctor**."
             ),
-            'spoken_text': "Ask or speak any everyday symptom like cough, cold, fever, headache, acidity, diarrhea, body pain, or skin rash. I will guide you with home remedies, how many days to try them, and warning signs when you should visit a doctor.",
+            'spoken_text': "Ask or speak any everyday symptom like cough, cold, fever, headache, acidity, vomiting, diarrhea, weakness, ear pain, body pain, or skin rash. I will guide you with home remedies, how many days to try them, and warning signs when you should visit a doctor.",
             'action_link': '/doctors',
             'action_text': 'Browse Doctors'
         }
