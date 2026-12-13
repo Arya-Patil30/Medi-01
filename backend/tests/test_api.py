@@ -896,6 +896,8 @@ def test_assistant_spoken_romanized_and_all_basic_diseases(client):
         ('I have painful mouth ulcers', 'en', 'mouth_ulcer'),
         ('laghvi la jaljal hot ahe', 'mr', 'urinary_burning'),
         ('kambar dukhat ahe', 'mr', 'body_pain'),
+        ('payala dukhat ahe', 'mr', 'body_pain'),
+        ('me atta sangital payala jakham zali aheky karave', 'mr', 'minor_wound'),
         ('cant sleep at night insomnia', 'en', 'insomnia'),
     ]
     for query, lang, expected_id in cases:

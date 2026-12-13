@@ -105,7 +105,8 @@ HOME_REMEDIES_DB = [
         'id': 'cold_sore_throat',
         'keywords': [
             'cold', 'common cold', 'runny nose', 'blocked nose', 'stuffy nose', 'sore throat',
-            'throat pain', 'sneezing', 'sardi', 'zukam', 'gala dard',
+            'throat pain', 'sneezing', 'sardi', 'zukam', 'jukam', 'jukham', 'gala dard',
+            'padse', 'padasa', 'ghasa', 'shinka',
             'सर्दी', 'जुकाम', 'नाक बंद', 'गले में दर्द', 'गले में खराश', 'गले',
             'सर्दी पडसे', 'पडसे', 'घसा', 'घसा दुखणे', 'नाक चोंदणे', 'शिंका'
         ],
@@ -173,7 +174,7 @@ HOME_REMEDIES_DB = [
     {
         'id': 'fever',
         'keywords': [
-            'fever', 'mild fever', 'high temperature', 'bukhar', 'tap', 'viral fever', 'chills',
+            'fever', 'mild fever', 'high temperature', 'bukhar', 'bhukar', 'tap', 'taap', 'viral fever', 'chills',
             'बुखार', 'हल्का बुखार', 'ताप', 'तापा', 'थंडी वाजून ताप'
         ],
         'specialist': 'General Physician',
@@ -1252,7 +1253,8 @@ HOME_REMEDIES_DB = [
         'id': 'insomnia',
         'keywords': [
             'insomnia', 'cannot sleep', 'cant sleep', 'lack of sleep', 'sleeplessness', 'sleep problem',
-            'nind nahi', 'zop yet nahi', 'नींद नहीं', 'निद्रानाश', 'झोप येत नाही', 'झोपेची समस्या'
+            'nind nahi', 'neend nahi', 'zop yet nahi', 'jhop yet nahi', 'zop nahi', 'jhop nahi',
+            'नींद नहीं', 'निद्रानाश', 'झोप येत नाही', 'झोपेची समस्या'
         ],
         'specialist': 'General Physician',
         'content': {
@@ -1318,8 +1320,10 @@ HOME_REMEDIES_DB = [
     {
         'id': 'minor_wound',
         'keywords': [
-            'minor cut', 'small cut', 'scrape', 'scratch', 'minor wound', 'bruise',
-            'खरचटणे', 'किरकोळ जखम', 'हल्की चोट', 'खरोंच'
+            'minor cut', 'small cut', 'scrape', 'scratch', 'minor wound', 'wound', 'bruise', 'injury',
+            'jakham', 'jakhma', 'zakham', 'zakhma', 'jakhmi', 'zakhmi', 'kharchat', 'kharchatle',
+            'khorach', 'kharonch', 'ghav', 'ghaav', 'mukamar', 'muka mar', 'chot', 'chaku lagla',
+            'जखम', 'जख्म', 'घाव', 'खरचट', 'खरचटणे', 'मुकामार', 'हल्की चोट', 'खरोंच'
         ],
         'specialist': 'General Physician',
         'content': {
@@ -1407,8 +1411,9 @@ _BODY_PART_ROUTING = [
     (('urine', 'urinary', 'pee', 'bladder', 'peshab', 'laghvi',
       'लघवी', 'पेशाब'), 'urinary_burning'),
     (('body', 'back', 'neck', 'shoulder', 'knee', 'knees', 'joint', 'joints', 'leg', 'arm', 'muscle',
-      'ang', 'anga', 'path', 'paath', 'kambar', 'kamar', 'gudgh', 'sandh', 'badan', 'pay', 'haat',
-      'अंग', 'पाठ', 'कंबर', 'कमर', 'गुडघ', 'सांध', 'बदन', 'पाय'), 'body_pain'),
+      'foot', 'ankle', 'hand', 'wrist', 'finger', 'payala', 'payat', 'payacha', 'paya', 'hatala', 'hatat', 'haat',
+      'ang', 'anga', 'path', 'paath', 'kambar', 'kamar', 'gudgh', 'sandh', 'badan', 'pay',
+      'अंग', 'पाठ', 'कंबर', 'कमर', 'गुडघ', 'सांध', 'बदन', 'पाय', 'पाया', 'हात'), 'body_pain'),
 ]
 
 
