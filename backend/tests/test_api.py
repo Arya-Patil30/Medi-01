@@ -1009,6 +1009,27 @@ def test_assistant_transcribe_wav_endpoint(client, monkeypatch):
     assert res_ok.get_json()['transcript'] == 'मला खोकला झाला आहे'
 
 
+def test_assistant_tts_mp3_endpoint(client, monkeypatch):
+    """Neural TTS endpoint validates text and streams audio/mpeg cleanly."""
+    res_empty = client.post('/api/assistant/tts', json={'text': '   ', 'language': 'mr'})
+    assert res_empty.status_code == 400
+
+    import edge_tts
+
+    class FakeComm:
+        def __init__(self, text, voice):
+            self.voice = voice
+
+        async def stream(self):
+            yield {'type': 'audio', 'data': b'ID3fake-mp3-audio-payload'}
+
+    monkeypatch.setattr(edge_tts, 'Communicate', FakeComm)
+    res_audio = client.post('/api/assistant/tts', json={'text': 'खोकला उपाय', 'language': 'mr'})
+    assert res_audio.status_code == 200
+    assert res_audio.mimetype == 'audio/mpeg'
+    assert res_audio.data.startswith(b'ID3fake-mp3-audio-payload')
+
+
 
 
 

@@ -1999,11 +1999,11 @@ def transcribe_voice_wav(wav_bytes: bytes, lang: str = 'en') -> dict:
 
     loc = (lang or 'en').lower()
     if loc == 'mr':
-        locales = ['mr-IN', 'hi-IN', 'en-IN']
+        locales = ['mr-IN', 'en-IN']
     elif loc == 'hi':
         locales = ['hi-IN', 'en-IN']
     else:
-        locales = ['en-IN', 'en-US']
+        locales = ['en-IN']
 
     recognizer = sr.Recognizer()
     try:
@@ -2029,3 +2029,64 @@ def transcribe_voice_wav(wav_bytes: bytes, lang: str = 'en') -> dict:
     if last_unknown:
         return {'success': False, 'status': 422, 'error': 'Could not hear clear speech. Please speak clearly near your mic.'}
     return {'success': False, 'status': 422, 'error': 'No speech recognized.'}
+
+
+from collections import OrderedDict
+import threading
+
+_TTS_CACHE_LOCK = threading.Lock()
+_TTS_MP3_CACHE = OrderedDict()
+_TTS_VOICE_MAP = {
+    'mr': 'mr-IN-AarohiNeural',
+    'hi': 'hi-IN-SwaraNeural',
+    'en': 'en-IN-NeerjaNeural',
+}
+
+
+def synthesize_speech_mp3(text: str, lang: str = 'en') -> dict:
+    """Synthesize fluent EN/HI/MR neural voice MP3 via edge-tts with in-memory LRU caching."""
+    clean_text = re.sub(r'[*#_`•🚨🌿⏳🩺ℹ️⚠️🎙️]+', ' ', (text or '')).strip()
+    clean_text = re.sub(r'\s+', ' ', clean_text)[:900]
+    if not clean_text:
+        return {'success': False, 'status': 400, 'error': 'Text cannot be empty.'}
+
+    loc = (lang or 'en').lower()
+    if loc not in _TTS_VOICE_MAP:
+        loc = 'en'
+    voice_name = _TTS_VOICE_MAP[loc]
+    cache_key = (loc, clean_text)
+
+    with _TTS_CACHE_LOCK:
+        cached = _TTS_MP3_CACHE.get(cache_key)
+        if cached:
+            _TTS_MP3_CACHE.move_to_end(cache_key)
+            return {'success': True, 'status': 200, 'audio': cached}
+
+    try:
+        import asyncio
+        import edge_tts
+    except ImportError:
+        return {'success': False, 'status': 503, 'error': 'Neural TTS engine is not installed.'}
+
+    async def _gen():
+        comm = edge_tts.Communicate(clean_text, voice_name)
+        parts = []
+        async for chunk in comm.stream():
+            if chunk.get('type') == 'audio' and chunk.get('data'):
+                parts.append(chunk['data'])
+        return b''.join(parts)
+
+    try:
+        mp3_bytes = asyncio.run(_gen())
+    except Exception:
+        return {'success': False, 'status': 503, 'error': 'Neural TTS service unavailable.'}
+
+    if not mp3_bytes:
+        return {'success': False, 'status': 503, 'error': 'Empty audio generated.'}
+
+    with _TTS_CACHE_LOCK:
+        _TTS_MP3_CACHE[cache_key] = mp3_bytes
+        if len(_TTS_MP3_CACHE) > 64:
+            _TTS_MP3_CACHE.popitem(last=False)
+
+    return {'success': True, 'status': 200, 'audio': mp3_bytes}

@@ -1,5 +1,5 @@
-from flask import Blueprint, request, jsonify
-from services.assistant_service import process_assistant_query, transcribe_voice_wav
+from flask import Blueprint, request, jsonify, Response
+from services.assistant_service import process_assistant_query, transcribe_voice_wav, synthesize_speech_mp3
 
 assistant_bp = Blueprint('assistant_bp', __name__)
 
@@ -32,3 +32,16 @@ def transcribe():
     result = transcribe_voice_wav(wav_bytes, lang=language)
     status = result.pop('status', 200)
     return jsonify(result), status
+
+
+@assistant_bp.route('/tts', methods=['POST'])
+def tts():
+    data = request.get_json() or {}
+    text = (data.get('text') or '').strip()
+    language = (data.get('language') or data.get('lang') or 'en').lower()
+
+    result = synthesize_speech_mp3(text, lang=language)
+    if not result.get('success'):
+        return jsonify({'error': result.get('error', 'TTS unavailable')}), result.get('status', 503)
+
+    return Response(result['audio'], mimetype='audio/mpeg')

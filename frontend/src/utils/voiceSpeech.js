@@ -4,8 +4,13 @@
  * and sentence chunking to avoid Chromium's ~15s long-utterance cutoff.
  */
 
+import { apiUrl } from './api';
+
 let activeSpeechSession = 0;
 let resumeHeartbeatId = null;
+let activeAudioEl = null;
+let activeAudioUrl = null;
+let activeTtsAbort = null;
 
 export function getRecognitionLangCandidates(language) {
   if (language === 'mr') return ['mr-IN', 'hi-IN', 'en-IN'];
@@ -113,6 +118,21 @@ function clearHeartbeat() {
 export function stopSpeechPlayback() {
   activeSpeechSession += 1;
   clearHeartbeat();
+  if (activeTtsAbort) {
+    try { activeTtsAbort.abort(); } catch {}
+    activeTtsAbort = null;
+  }
+  if (activeAudioEl) {
+    try {
+      activeAudioEl.pause();
+      activeAudioEl.src = '';
+    } catch {}
+    activeAudioEl = null;
+  }
+  if (activeAudioUrl) {
+    try { URL.revokeObjectURL(activeAudioUrl); } catch {}
+    activeAudioUrl = null;
+  }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
@@ -120,24 +140,13 @@ export function stopSpeechPlayback() {
   }
 }
 
-export function speakMultilingualText(text, language = 'en', handlers = {}) {
-  const { onStart, onEnd, onError } = handlers;
+function _speakViaBrowserSynthesis(cleanText, language, sessionId, handlers = {}) {
+  const { onEnd, onError } = handlers;
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     onError?.('unsupported');
-    return false;
+    return;
   }
-
-  const cleanText = sanitizeSpeechText(text);
-  if (!cleanText) {
-    onEnd?.();
-    return false;
-  }
-
   const synth = window.speechSynthesis;
-  activeSpeechSession += 1;
-  const sessionId = activeSpeechSession;
-  clearHeartbeat();
-
   try {
     synth.cancel();
     if (synth.paused) synth.resume();
@@ -150,10 +159,9 @@ export function speakMultilingualText(text, language = 'en', handlers = {}) {
 
   if (chunks.length === 0) {
     onEnd?.();
-    return false;
+    return;
   }
 
-  // Chromium workaround: keep speech queue alive across >15s utterances
   resumeHeartbeatId = setInterval(() => {
     if (activeSpeechSession !== sessionId) {
       clearHeartbeat();
@@ -181,10 +189,7 @@ export function speakMultilingualText(text, language = 'en', handlers = {}) {
 
     utterance.onstart = () => {
       if (activeSpeechSession !== sessionId) return;
-      if (!started) {
-        started = true;
-        onStart?.();
-      }
+      started = true;
     };
 
     utterance.onend = () => {
@@ -200,11 +205,10 @@ export function speakMultilingualText(text, language = 'en', handlers = {}) {
     utterance.onerror = (event) => {
       if (activeSpeechSession !== sessionId) return;
       const errCode = event?.error || 'synthesis-failed';
-      // Retry without custom voice constraint if a specific voice failed
       if (chosenVoice && errCode !== 'canceled' && errCode !== 'interrupted') {
         const retryUtterance = new SpeechSynthesisUtterance(chunks[idx]);
         retryUtterance.lang = language === 'mr' ? 'hi-IN' : language === 'hi' ? 'hi-IN' : 'en-US';
-        retryUtterance.rate = 0.96;
+        retryUtterance.rate = 0.94;
         retryUtterance.onend = () => speakIndex(idx + 1);
         retryUtterance.onerror = (retryErr) => {
           clearHeartbeat();
@@ -224,13 +228,76 @@ export function speakMultilingualText(text, language = 'en', handlers = {}) {
     synth.speak(utterance);
   };
 
-  onStart?.();
-  // Short delay after synth.cancel() prevents Chrome/Windows SAPI from clipping the first words
   setTimeout(() => {
     if (activeSpeechSession === sessionId) {
       speakIndex(0);
     }
   }, 65);
+}
+
+export function speakMultilingualText(text, language = 'en', handlers = {}) {
+  const { onStart, onEnd, onError } = handlers;
+  if (typeof window === 'undefined') {
+    onError?.('unsupported');
+    return false;
+  }
+
+  const cleanText = sanitizeSpeechText(text);
+  if (!cleanText) {
+    onEnd?.();
+    return false;
+  }
+
+  stopSpeechPlayback();
+  const sessionId = activeSpeechSession;
+  onStart?.();
+
+  // Prefer crisp human neural MP3 from backend TTS; fall back to browser synthesis if unavailable
+  const controller = new AbortController();
+  activeTtsAbort = controller;
+  const timeoutId = setTimeout(() => controller.abort(), 6500);
+
+  fetch(apiUrl('/api/assistant/tts'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: cleanText, language }),
+    signal: controller.signal
+  })
+    .then(async (res) => {
+      clearTimeout(timeoutId);
+      if (activeSpeechSession !== sessionId) return;
+      if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
+      const mp3Blob = await res.blob();
+      if (activeSpeechSession !== sessionId || mp3Blob.size < 100) return;
+
+      const url = URL.createObjectURL(mp3Blob);
+      activeAudioUrl = url;
+      const audio = new Audio(url);
+      activeAudioEl = audio;
+
+      audio.onended = () => {
+        if (activeSpeechSession !== sessionId) return;
+        stopSpeechPlayback();
+        onEnd?.();
+      };
+      audio.onerror = () => {
+        if (activeSpeechSession !== sessionId) return;
+        _speakViaBrowserSynthesis(cleanText, language, sessionId, handlers);
+      };
+
+      await audio.play();
+    })
+    .catch((err) => {
+      clearTimeout(timeoutId);
+      if (activeSpeechSession !== sessionId) return;
+      if (err?.name === 'NotAllowedError') {
+        stopSpeechPlayback();
+        onError?.('not-allowed');
+        return;
+      }
+      _speakViaBrowserSynthesis(cleanText, language, sessionId, handlers);
+    });
+
   return true;
 }
 
@@ -356,7 +423,7 @@ export async function startWavRecorder(onLevel, onAutoStop) {
       if (framePeak > speechThreshold) {
         heardSpeech = true;
         lastSpeechAt = now;
-      } else if (heardSpeech && (now - startedAt >= 2000) && (now - lastSpeechAt >= 1800)) {
+      } else if (heardSpeech && (now - startedAt >= 1400) && (now - lastSpeechAt >= 1150)) {
         autoTriggered = true;
         onAutoStop();
       }
@@ -395,7 +462,15 @@ export async function startWavRecorder(onLevel, onAutoStop) {
       }
       if (merged.length < 400) return { blob: null, peak: 0 };
       const downsampled = downsampleTo16k(merged, sampleRate);
-      const { samples: boosted, peak } = normalizeSamples(downsampled);
+      // Trim dead leading/trailing silence (keep 250ms padding) for faster STT upload & higher accuracy
+      let startIdx = 0;
+      let endIdx = downsampled.length - 1;
+      while (startIdx < downsampled.length && Math.abs(downsampled[startIdx]) < 0.012) startIdx += 1;
+      while (endIdx > startIdx && Math.abs(downsampled[endIdx]) < 0.012) endIdx -= 1;
+      const trimmed = startIdx < endIdx
+        ? downsampled.slice(Math.max(0, startIdx - 4000), Math.min(downsampled.length, endIdx + 4000))
+        : downsampled;
+      const { samples: boosted, peak } = normalizeSamples(trimmed);
       return {
         blob: encodePcmWavBlob(boosted, 16000),
         peak: Math.max(peak, maxPeakObserved)
