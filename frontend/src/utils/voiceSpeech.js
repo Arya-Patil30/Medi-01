@@ -66,31 +66,40 @@ function pickBestVoice(voices, language) {
   );
 }
 
-function chunkSpeechText(text, maxLen = 160) {
+function chunkSpeechText(text, maxLen = 360) {
   if (!text) return [];
+  if (text.length <= maxLen) return [text];
+
   const rawParts = text
     .split(/(?<=[.!?।])\s+/)
     .map((p) => p.trim())
     .filter(Boolean);
 
   const chunks = [];
+  let buffer = '';
   for (const part of rawParts) {
-    if (part.length <= maxLen) {
-      chunks.push(part);
-      continue;
-    }
-    const words = part.split(/\s+/);
-    let current = '';
-    for (const w of words) {
-      if ((current + ' ' + w).trim().length > maxLen && current) {
-        chunks.push(current.trim());
-        current = w;
+    if ((buffer + ' ' + part).trim().length <= maxLen) {
+      buffer = (buffer + ' ' + part).trim();
+    } else {
+      if (buffer) chunks.push(buffer);
+      if (part.length <= maxLen) {
+        buffer = part;
       } else {
-        current = (current + ' ' + w).trim();
+        const words = part.split(/\s+/);
+        let current = '';
+        for (const w of words) {
+          if ((current + ' ' + w).trim().length > maxLen && current) {
+            chunks.push(current.trim());
+            current = w;
+          } else {
+            current = (current + ' ' + w).trim();
+          }
+        }
+        buffer = current;
       }
     }
-    if (current) chunks.push(current);
   }
+  if (buffer) chunks.push(buffer);
   return chunks;
 }
 
@@ -156,7 +165,6 @@ export function speakMultilingualText(text, language = 'en', handlers = {}) {
   }, 5000);
 
   let started = false;
-  const speakStartMs = Date.now();
   const speakIndex = (idx) => {
     if (activeSpeechSession !== sessionId) return;
     if (idx >= chunks.length) {
@@ -165,10 +173,11 @@ export function speakMultilingualText(text, language = 'en', handlers = {}) {
       return;
     }
 
+    const chunkStartMs = Date.now();
     const utterance = new SpeechSynthesisUtterance(chunks[idx]);
     utterance.lang = chosenVoice?.lang || fallbackLang;
     if (chosenVoice) utterance.voice = chosenVoice;
-    utterance.rate = 0.96;
+    utterance.rate = 0.94;
 
     utterance.onstart = () => {
       if (activeSpeechSession !== sessionId) return;
@@ -180,7 +189,7 @@ export function speakMultilingualText(text, language = 'en', handlers = {}) {
 
     utterance.onend = () => {
       if (activeSpeechSession !== sessionId) return;
-      if (!started && Date.now() - speakStartMs < 150 && cleanText.length > 25) {
+      if (!started && Date.now() - chunkStartMs < 150 && cleanText.length > 25) {
         clearHeartbeat();
         onError?.('no_voices');
         return;
@@ -216,7 +225,12 @@ export function speakMultilingualText(text, language = 'en', handlers = {}) {
   };
 
   onStart?.();
-  speakIndex(0);
+  // Short delay after synth.cancel() prevents Chrome/Windows SAPI from clipping the first words
+  setTimeout(() => {
+    if (activeSpeechSession === sessionId) {
+      speakIndex(0);
+    }
+  }, 65);
   return true;
 }
 
@@ -334,14 +348,15 @@ export async function startWavRecorder(onLevel, onAutoStop) {
     totalSamples += input.length;
 
     const now = Date.now();
-    if (now - startedAt < 450) {
-      ambientFloor = Math.max(ambientFloor, framePeak * 0.9);
-    } else if (onAutoStop && !autoTriggered) {
-      const speechThreshold = Math.min(0.18, Math.max(0.025, ambientFloor * 2.2));
+    // Skip first 500ms mic startup transient; calibrate noise floor between 500-950ms
+    if (now - startedAt >= 500 && now - startedAt < 950) {
+      ambientFloor = Math.min(0.035, Math.max(ambientFloor, framePeak * 0.85));
+    } else if (now - startedAt >= 950 && onAutoStop && !autoTriggered) {
+      const speechThreshold = Math.min(0.07, Math.max(0.022, ambientFloor * 2.0));
       if (framePeak > speechThreshold) {
         heardSpeech = true;
         lastSpeechAt = now;
-      } else if (heardSpeech && (now - startedAt >= 1800) && (now - lastSpeechAt >= 1600)) {
+      } else if (heardSpeech && (now - startedAt >= 2000) && (now - lastSpeechAt >= 1800)) {
         autoTriggered = true;
         onAutoStop();
       }
