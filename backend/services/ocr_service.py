@@ -1076,6 +1076,78 @@ MEDICAL_DICTIONARY = {
         'high_advice_en': 'Elevated levels are generally safe and cleared through renal filtration.',
         'high_advice_hi': 'अधिक स्तर आमतौर पर सुरक्षित होता है।',
         'high_advice_mr': 'जास्त प्रमाण सामान्यतः सुरक्षित मानले जाते.'
+    },
+    'monocytes': {
+        'aliases': ['monocytes', 'monocyte', 'monocytes %', 'monocyte count'],
+        'display_name': 'Monocytes (%)',
+        'unit': '%',
+        'low_ref': 2.0,
+        'high_ref': 12.0,
+        'category': 'cbc',
+        'associated_organ': 'lungs',
+        'meaning_en': 'Immune scavenger white blood cells active against chronic inflammation and viral recovery.',
+        'meaning_hi': 'संक्रमण और सूजन से लड़ने वाली श्वेत रक्त कोशिकाएं।',
+        'meaning_mr': 'संसर्ग व जुनाट सूज यांच्याशी लढणाऱ्या पांढऱ्या रक्तपेशी.',
+        'low_advice_en': 'Low monocytes alone rarely require treatment.',
+        'low_advice_hi': 'अकेले कम मान से सामान्यतः चिंता की बात नहीं होती।',
+        'low_advice_mr': 'केवळ थोडे कमी प्रमाण सहसा चिंतेचे नसते.',
+        'high_advice_en': 'Elevated monocytes can occur after viral recovery or persistent inflammation.',
+        'high_advice_hi': 'बढ़ा स्तर संक्रमण या सूजन के बाद ठीक होने के चरण को दर्शाता है।',
+        'high_advice_mr': 'वाढलेले मोनोसाइट्स संसर्ग किंवा सूज आल्याचे दर्शवू शकतात.'
+    },
+    'basophils': {
+        'aliases': ['basophils', 'basophil', 'basophils %'],
+        'display_name': 'Basophils (%)',
+        'unit': '%',
+        'low_ref': 0.0,
+        'high_ref': 1.5,
+        'category': 'cbc',
+        'associated_organ': 'lungs',
+        'meaning_en': 'White blood cells involved in allergic histamine responses and airway sensitivity.',
+        'meaning_hi': 'एलर्जी प्रतिक्रिया में सक्रिय होने वाली श्वेत रक्त कोशिकाएं।',
+        'meaning_mr': 'ॲलर्जीशी संबंधित पांढऱ्या रक्तपेशी.',
+        'low_advice_en': 'Normal baseline immune level.',
+        'low_advice_hi': 'सामान्य सुरक्षित स्थिति।',
+        'low_advice_mr': 'सामान्य सुरक्षित स्थिती.',
+        'high_advice_en': 'Mildly elevated basophils commonly associate with seasonal allergies.',
+        'high_advice_hi': 'बढ़ा स्तर एलर्जी या साइनस की संवेदनशीलता से जुड़ा हो सकता है।',
+        'high_advice_mr': 'वाढलेले बेसोफिल्स ॲलर्जी किंवा दमा दर्शवू शकतात.'
+    },
+    'tc_hdl_ratio': {
+        'aliases': ['tc/hdl ratio', 'tc/hdlcratio', 'tc / hdl ratio', 'cholesterol/hdl ratio', 'total cholesterol/hdl', 'chol/hdl ratio'],
+        'display_name': 'Total Cholesterol / HDL Ratio',
+        'unit': 'Ratio',
+        'low_ref': 0.0,
+        'high_ref': 5.0,
+        'category': 'lipids',
+        'associated_organ': 'heart',
+        'meaning_en': 'Cardiac risk ratio comparing total cholesterol against protective HDL cholesterol.',
+        'meaning_hi': 'हृदय स्वास्थ्य सूचकांक जो कुल कोलेस्ट्रॉल और अच्छे HDL के अनुपात को दर्शाता है।',
+        'meaning_mr': 'एकूण कोलेस्टेरॉल व चांगले HDL यांचे हृदय-संरक्षण गुणोत्तर.',
+        'low_advice_en': 'Healthy cardiovascular lipid balance.',
+        'low_advice_hi': 'हृदय के लिए स्वस्थ लिपिड संतुलन।',
+        'low_advice_mr': 'हृदयासाठी उत्तम व सुरक्षित कोलेस्टेरॉल संतुलन.',
+        'high_advice_en': 'Ratio above 5.0 indicates elevated cardiovascular atherogenic risk; improve HDL via aerobic exercise and fiber.',
+        'high_advice_hi': '5.0 से अधिक अनुपात हृदय जोखिम बढ़ाता है; नियमित व्यायाम व कम वसा वाला आहार लें।',
+        'high_advice_mr': '५.० पेक्षा जास्त गुणोत्तर हृदयविकाराचा धोका वाढवते; नियमित चालणे व तळलेले पदार्थ टाळणे फायदेशीर.'
+    },
+    'ldl_hdl_ratio': {
+        'aliases': ['ldl/hdl ratio', 'ldlc/hdlcratio', 'ldl / hdl ratio', 'ldl/hdlc'],
+        'display_name': 'LDL / HDL Cholesterol Ratio',
+        'unit': 'Ratio',
+        'low_ref': 0.0,
+        'high_ref': 3.5,
+        'category': 'lipids',
+        'associated_organ': 'heart',
+        'meaning_en': 'Atherogenic balance ratio comparing artery-clogging LDL to protective HDL.',
+        'meaning_hi': 'खराब LDL और अच्छे HDL कोलेस्ट्रॉल का अनुपात।',
+        'meaning_mr': 'वाईट LDL आणि चांगल्या HDL कोलेस्टेरॉलचे प्रमाण.',
+        'low_advice_en': 'Healthy arterial lipid balance.',
+        'low_advice_hi': 'सामान्य व स्वस्थ अनुपात।',
+        'low_advice_mr': 'हृदयासाठी सुरक्षित व सामान्य प्रमाण.',
+        'high_advice_en': 'Elevated ratio >3.5 suggests higher arterial plaque risk; schedule physician lipid review.',
+        'high_advice_hi': 'बढ़ा अनुपात धमनियों में वसा जमाव का जोखिम दिखाता है; डॉक्टर से परामर्श लें।',
+        'high_advice_mr': 'वाढलेले गुणोत्तर रक्तवाहिन्यांवरील ताण दर्शवते; डॉक्टरांचा सल्ला घ्या.'
     }
 }
 
@@ -1480,9 +1552,9 @@ def parse_medical_report_text(raw_text, manual_data=None):
         'egfr', 'creatinine', 'blood_urea', 'bun', 'uric_acid', 'sodium', 'potassium', 'chloride',
         'ggt', 'sgpt', 'sgot', 'bilirubin_direct', 'bilirubin_total', 'total_protein', 'albumin', 'inr',
         'amylase', 'lipase', 'd_dimer', 'ckmb',
-        'homocysteine', 'vldl', 'cholesterol', 'triglycerides', 'ldl', 'hdl', 'troponin', 'crp',
+        'homocysteine', 'vldl', 'tc_hdl_ratio', 'ldl_hdl_ratio', 'cholesterol', 'triglycerides', 'ldl', 'hdl', 'troponin', 'crp',
         'hemoglobin', 'rbc', 'wbc', 'platelets', 'pcv', 'mcv', 'mch', 'mchc', 'rdw', 'esr',
-        'neutrophils', 'lymphocytes', 'eosinophils', 'tsh', 't3', 't4'
+        'neutrophils', 'lymphocytes', 'eosinophils', 'monocytes', 'basophils', 'tsh', 't3', 't4'
     ]
 
     ordered_keys = [k for k in param_priority_order if k in MEDICAL_DICTIONARY]
@@ -1761,12 +1833,22 @@ def parse_medical_report_text(raw_text, manual_data=None):
     # Strategy 5: Universal Dynamic Row Extractor for unlisted lab rows in pasted/OCR text
     SKIP_META_WORDS = (
         'patient', 'name', 'age', 'sex', 'gender', 'date', 'sample', 'collected', 'received',
-        'reported', 'printed', 'page', 'phone', 'mobile', 'tel', 'email', 'address', 'uhid', 'mrn',
-        'lab no', 'ref by', 'referred', 'dr.', 'doctor', 'hospital', 'clinic', 'laboratory',
-        'test name', 'investigation', 'observed', 'biological', 'reference', 'method', 'opd', 'ipd',
-        'pin', 'barcode', 'reg no', 'impression', 'finding', 'comment', 'note', 'heart rate',
-        'pr interval', 'qrs duration', 'qt/', 'qtc'
+        'reported', 'reponed', 'printed', 'printdate', 'page', 'phone', 'mobile', 'tel', 'email',
+        'address', 'uhid', 'mrn', 'lab no', 'reg.no', 'reg no', 'regno', 'reg.date', 'reg date',
+        'patientid', 'ref by', 'ref.by', 'referred', 'dr.', 'doctor', 'hospital', 'clinic',
+        'laboratory', 'test name', 'investigation', 'observed', 'biological', 'reference',
+        'method', 'opd', 'ipd', 'pin', 'barcode', 'reg ', 'impression', 'finding', 'comment',
+        'note', 'heart rate', 'pr interval', 'qrs duration', 'qt/', 'qtc', 'according to',
+        'guideline', 'interpretation', 'risk classification', 'clinical significance', 'status',
+        'shop no', 'road', 'cin:', 'desirable', 'borderline', 'very high', 'near optimal',
+        'optimal', 'pre-diabetes', 'prediabetes', 'impaired', 'hyperhomocysteinemia',
+        'mild ', 'moderate ', 'severe ', 'insufficiency', 'deficiency', 'sufficiency', 'toxicity',
+        'differential', 'diferential'
     )
+    SKIP_LABEL_EXACT = {
+        'normal', 'high', 'low', 'abnormal', 'borderline', 'desirable', 'optimal', 'diabetes',
+        'pre-diabetes', 'prediabetes', 'male', 'female', 'yrs', 'years', 'reg', 'reg.no', 'age', 'sex'
+    }
     for i, line in enumerate(lines):
         if i in matched_line_indices:
             continue
@@ -1776,14 +1858,21 @@ def parse_medical_report_text(raw_text, manual_data=None):
 
         row_m = re.match(
             r'^([A-Za-z][A-Za-z0-9\s\-\.\(\)/+]{2,45}?)\s*(?:[:=]|\s{2,}|\t)\s*'
-            r'([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z%/^0-9\.\*]{0,18})?(.*)$',
+            r'([0-9]+(?:\.[0-9]+)?)(?!\s*[-–/]\s*[0-9])\s*([A-Za-z%/^0-9\.\*]{0,18})?(.*)$',
             line.strip()
         )
         if not row_m:
             continue
 
         raw_name = row_m.group(1).strip(' :-.\t')
-        if not raw_name or len(raw_name) < 2 or raw_name.lower() in seen_custom_names:
+        raw_name_lower = raw_name.lower()
+        if (
+            not raw_name
+            or len(raw_name) < 2
+            or raw_name_lower in seen_custom_names
+            or raw_name_lower in SKIP_LABEL_EXACT
+            or re.search(r'\d+\s*[-–]\s*\d+$', raw_name)
+        ):
             continue
         # Ensure label isn't purely generic sentence prose (>6 words)
         if len(raw_name.split()) > 6:
@@ -1794,8 +1883,10 @@ def parse_medical_report_text(raw_text, manual_data=None):
         except ValueError:
             continue
         dunit = (row_m.group(3) or '').strip()
+        if re.match(r'^[\d\.\-\–/]+$', dunit):
+            dunit = ''
         tail_lower = (row_m.group(4) or '').lower()
-        lo_ref, hi_ref, unit_hint = _extract_line_reference_bounds(f"{dunit} {tail_lower}")
+        lo_ref, hi_ref, unit_hint = _extract_line_reference_bounds(f"{row_m.group(3) or ''} {tail_lower}")
         if not dunit and unit_hint:
             dunit = unit_hint
 

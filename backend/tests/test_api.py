@@ -791,4 +791,31 @@ def test_pinky_hand_with_bottom_banner_detected(client):
     assert 'Hand' in rep['condition_name']
 
 
+def test_lab_guideline_tables_not_misread_as_biomarkers(client):
+    """ADA/lipid guideline legend tables and patient registration numbers must never trigger fake abnormal biomarkers."""
+    sample_text = (
+        "Reg.no.  : 1050  Reported on : 11/11/2024\n"
+        "BIOCHEMISTRY\n"
+        "TEST  VALUE  UNIT  REFERENCE\n"
+        "RANDOMBLOODSUGAR  82  mg/dl  70-140\n"
+        "DIFERENTIALCOUNT  cells/cumm  4000-11000\n"
+        "According to ADA guidelines\n"
+        "Normal  70-140  4.4-7.8\n"
+        "Pre-Diabetes  140-200  7.8-11.1\n"
+        "Borderline High 170-184  90  130-150\n"
+    )
+    res = client.post(
+        '/api/reports/analyze',
+        json={'title': 'Normal RBS Check', 'text': sample_text, 'modality': 'blood_test'},
+    )
+    assert res.status_code == 200, res.get_json()
+    rep = res.get_json()['report']
+    assert rep['modality'] == 'blood_test'
+    assert rep['severity'] == 'Normal'
+    names = [p['name'].lower() for p in rep.get('parameters', [])]
+    assert len(names) == 1, rep.get('parameters')
+    assert 'random blood sugar' in names[0]
+
+
+
 
