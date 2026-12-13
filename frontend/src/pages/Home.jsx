@@ -42,6 +42,20 @@ export default function Home() {
 
   const coreModules = [
     {
+      id: 'dashboard',
+      title: 'Patient Health Dashboard',
+      title_mr: 'रुग्ण आरोग्य डॅशबोर्ड',
+      title_hi: 'रोगी स्वास्थ्य डैशबोर्ड',
+      desc: 'View appointments, medical reports, 3D health twin, edit profile, and launch voice assistant.',
+      desc_mr: 'अपॉइंटमेंट्स, वैद्यकीय अहवाल, 3D आरोग्य मॉडेल पहा आणि व्हॉइस सहाय्यक वापरा.',
+      desc_hi: 'अपॉइंटमेंट, मेडिकल रिपोर्ट, 3D स्वास्थ्य रिकॉर्ड देखें और वॉइस सहायक चलाएं।',
+      link: '/dashboard',
+      icon: HeartPulse,
+      color: 'bg-cyan-600',
+      badge: tr('My Health Hub', 'मेरा स्वास्थ्य केंद्र', 'माझे आरोग्य केंद्र'),
+      badgeColor: 'bg-cyan-50 text-cyan-700 border-cyan-200'
+    },
+    {
       id: 'upload',
       title: 'Upload Medical Report',
       title_mr: 'वैद्यकीय अहवाल अपलोड करा',

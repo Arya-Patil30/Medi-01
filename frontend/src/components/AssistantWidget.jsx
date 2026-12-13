@@ -136,14 +136,7 @@ export default function AssistantWidget() {
 
   const speakText = (text, msgId = null) => {
     if (!text) return;
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      setVoiceError(tr(
-        "Voice playback is not supported in this browser.",
-        "इस ब्राउज़र में वॉइस प्लेबैक उपलब्ध नहीं है।",
-        "या ब्राउझरमध्ये आवाज ऐकण्याची सुविधा उपलब्ध नाही."
-      ));
-      return;
-    }
+    if (typeof window === 'undefined') return;
 
     speakMultilingualText(text, language, {
       onStart: () => {
@@ -258,7 +251,13 @@ export default function AssistantWidget() {
         method: 'POST',
         body: formData
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
       if (res.ok && data.transcript) {
         setInputText(data.transcript);
         handleSendRef.current?.(data.transcript, { fromVoice: true });
@@ -462,10 +461,12 @@ export default function AssistantWidget() {
   // Allow PatientDashboard or any page to open & start voice synchronously inside click handler
   const toggleVoiceRef = useRef(handleToggleVoice);
   toggleVoiceRef.current = handleToggleVoice;
+  const isVoiceBusyRef = useRef(false);
+  isVoiceBusyRef.current = isListening || isRecordingWav || isTranscribing;
   useEffect(() => {
     const onOpenAssistant = (event) => {
       setIsOpen(true);
-      if (event?.detail?.startVoice) {
+      if (event?.detail?.startVoice && !isVoiceBusyRef.current) {
         toggleVoiceRef.current?.();
       }
     };
@@ -502,7 +503,11 @@ export default function AssistantWidget() {
         })
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      const data = rawText ? JSON.parse(rawText) : {};
+      if (!res.ok || !data.response) {
+        throw new Error(data.error || `Assistant HTTP ${res.status}`);
+      }
       const botId = Date.now() + 1;
       const botMessage = {
         id: botId,

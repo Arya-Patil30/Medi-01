@@ -65,7 +65,7 @@ export default function PatientDashboard() {
     fetch(apiUrl('/api/appointments'), {
       headers: { 'Authorization': `Bearer ${token}` }
     })
-      .then(res => res.json())
+      .then(res => (res.ok ? res.json() : { appointments: [] }))
       .then(data => setAppointments(data.appointments || []))
       .catch(err => console.error(err));
 
@@ -73,7 +73,7 @@ export default function PatientDashboard() {
     fetch(apiUrl('/api/reports'), {
       headers: { 'Authorization': `Bearer ${token}` }
     })
-      .then(res => res.json())
+      .then(res => (res.ok ? res.json() : { reports: [] }))
       .then(data => setReports(data.reports || []))
       .catch(err => console.error(err))
       .finally(() => setLoading(false));

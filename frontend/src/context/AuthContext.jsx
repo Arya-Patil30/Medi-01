@@ -3,36 +3,91 @@ import { apiUrl } from '../utils/api';
 
 const AuthContext = createContext();
 
+const getCachedUser = () => {
+  try {
+    const raw = localStorage.getItem('medikiosk_user');
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+};
+
+const saveCachedUser = (userData) => {
+  try {
+    if (userData) {
+      localStorage.setItem('medikiosk_user', JSON.stringify(userData));
+    } else {
+      localStorage.removeItem('medikiosk_user');
+    }
+  } catch {}
+};
+
 export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(null);
   const [token, setToken] = useState(() => localStorage.getItem('medikiosk_token'));
-  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState(() => (localStorage.getItem('medikiosk_token') ? getCachedUser() : null));
+  const [loading, setLoading] = useState(() => Boolean(localStorage.getItem('medikiosk_token') && !getCachedUser()));
 
   useEffect(() => {
-    if (token) {
-      fetch(apiUrl('/api/auth/me'), {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      })
-      .then(res => {
-        if (res.ok) return res.json();
-        throw new Error('Token expired or invalid');
-      })
-      .then(data => {
-        setUser(data.user);
-      })
-      .catch(() => {
-        localStorage.removeItem('medikiosk_token');
-        setToken(null);
-        setUser(null);
-      })
-      .finally(() => {
-        setLoading(false);
-      });
-    } else {
+    if (!token) {
+      setUser(null);
+      saveCachedUser(null);
       setLoading(false);
+      return;
     }
+
+    let cancelled = false;
+    let retryTimer = null;
+
+    const verifySession = async (attempt = 0) => {
+      try {
+        const res = await fetch(apiUrl('/api/auth/me'), {
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        });
+        if (cancelled) return;
+
+        if (res.status === 401 || res.status === 403) {
+          localStorage.removeItem('medikiosk_token');
+          saveCachedUser(null);
+          setToken(null);
+          setUser(null);
+          setLoading(false);
+          return;
+        }
+
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+
+        const data = await res.json();
+        if (!cancelled && data?.user) {
+          setUser(data.user);
+          saveCachedUser(data.user);
+        }
+        if (!cancelled) setLoading(false);
+      } catch {
+        if (cancelled) return;
+        // Preserve session across transient Render cold-starts or brief network blips on page refresh
+        if (attempt < 1) {
+          retryTimer = setTimeout(() => verifySession(attempt + 1), 1800);
+          return;
+        }
+        if (!getCachedUser()) {
+          localStorage.removeItem('medikiosk_token');
+          setToken(null);
+          setUser(null);
+        }
+        setLoading(false);
+      }
+    };
+
+    verifySession(0);
+
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
   }, [token]);
 
   const parseJsonSafe = async (res, fallbackMsg) => {
@@ -59,6 +114,7 @@ export const AuthProvider = ({ children }) => {
       throw new Error(data.error || 'Login failed');
     }
     localStorage.setItem('medikiosk_token', data.token);
+    saveCachedUser(data.user);
     setToken(data.token);
     setUser(data.user);
     return data.user;
@@ -75,6 +131,7 @@ export const AuthProvider = ({ children }) => {
       throw new Error(data.error || 'Registration failed');
     }
     localStorage.setItem('medikiosk_token', data.token);
+    saveCachedUser(data.user);
     setToken(data.token);
     setUser(data.user);
     return data.user;
@@ -82,6 +139,7 @@ export const AuthProvider = ({ children }) => {
 
   const logout = () => {
     localStorage.removeItem('medikiosk_token');
+    saveCachedUser(null);
     setToken(null);
     setUser(null);
   };
@@ -100,6 +158,7 @@ export const AuthProvider = ({ children }) => {
     if (!res.ok) {
       throw new Error(data.error || 'Profile update failed');
     }
+    saveCachedUser(data.user);
     setUser(data.user);
     return data.user;
   };

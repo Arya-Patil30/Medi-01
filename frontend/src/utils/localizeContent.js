@@ -649,7 +649,6 @@ const TERM_TRANSLATIONS = {
   High: { hi: 'उच्च (अधिक)', mr: 'जास्त' },
   Low: { hi: 'कम (निम्न)', mr: 'कमी' },
   Routine: { hi: 'नियमित', mr: 'नियमित' },
-  'Whole Blood': { hi: 'होल ब्लड (पूर्ण रक्त)', mr: 'होल ब्लड (संपूर्ण रक्त)' },
   'Packed Red Cells (PRBC)': { hi: 'पैक्ड रेड सेल्स (PRBC)', mr: 'पॅक्ड रेड सेल्स (PRBC)' },
   Platelets: { hi: 'प्लेटलेट्स', mr: 'प्लेटलेट्स' },
   Plasma: { hi: 'प्लाज्मा', mr: 'प्लाझ्मा' },

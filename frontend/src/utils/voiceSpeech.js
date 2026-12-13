@@ -255,7 +255,7 @@ export function speakMultilingualText(text, language = 'en', handlers = {}) {
   // Prefer crisp human neural MP3 from backend TTS; fall back to browser synthesis if unavailable
   const controller = new AbortController();
   activeTtsAbort = controller;
-  const timeoutId = setTimeout(() => controller.abort(), 6500);
+  const timeoutId = setTimeout(() => controller.abort(), 12000);
 
   fetch(apiUrl('/api/assistant/tts'), {
     method: 'POST',
