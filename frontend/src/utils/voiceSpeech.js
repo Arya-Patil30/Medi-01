@@ -270,11 +270,28 @@ function encodePcmWavBlob(samples16k, sampleRate = 16000) {
   return new Blob([buffer], { type: 'audio/wav' });
 }
 
+function normalizeSamples(samples, maxGain = 15) {
+  let peak = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const abs = Math.abs(samples[i]);
+    if (abs > peak) peak = abs;
+  }
+  if (peak < 0.0015 || peak >= 0.7) {
+    return { samples, peak };
+  }
+  const gain = Math.min(maxGain, 0.75 / peak);
+  const boosted = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i += 1) {
+    boosted[i] = Math.max(-1, Math.min(1, samples[i] * gain));
+  }
+  return { samples: boosted, peak };
+}
+
 /**
  * Capture raw microphone audio via Web Audio API and encode a 16kHz Mono PCM WAV Blob
  * for backend transcription when browser Web Speech API is unavailable/blocked.
  */
-export async function startWavRecorder() {
+export async function startWavRecorder(onLevel) {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
     const err = new Error('getUserMedia unsupported');
     err.name = 'NotSupportedError';
@@ -295,9 +312,17 @@ export async function startWavRecorder() {
 
   const chunks = [];
   let totalSamples = 0;
+  let maxPeakObserved = 0;
 
   processor.onaudioprocess = (event) => {
     const input = event.inputBuffer.getChannelData(0);
+    let framePeak = 0;
+    for (let i = 0; i < input.length; i += 1) {
+      const v = Math.abs(input[i]);
+      if (v > framePeak) framePeak = v;
+    }
+    if (framePeak > maxPeakObserved) maxPeakObserved = framePeak;
+    onLevel?.(Math.min(100, Math.round(framePeak * 280)));
     chunks.push(new Float32Array(input));
     totalSamples += input.length;
   };
@@ -316,6 +341,7 @@ export async function startWavRecorder() {
   };
 
   return {
+    _nodes: [source, processor, zeroGain], // Prevent Chromium GC from dropping ScriptProcessor mid-capture
     cancel: () => {
       if (stopped) return;
       stopped = true;
@@ -333,9 +359,13 @@ export async function startWavRecorder() {
         merged.set(chunk, cursor);
         cursor += chunk.length;
       }
-      if (merged.length < 400) return null;
+      if (merged.length < 400) return { blob: null, peak: 0 };
       const downsampled = downsampleTo16k(merged, sampleRate);
-      return encodePcmWavBlob(downsampled, 16000);
+      const { samples: boosted, peak } = normalizeSamples(downsampled);
+      return {
+        blob: encodePcmWavBlob(boosted, 16000),
+        peak: Math.max(peak, maxPeakObserved)
+      };
     }
   };
 }

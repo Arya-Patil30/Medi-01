@@ -971,16 +971,32 @@ def test_assistant_transcribe_wav_endpoint(client, monkeypatch):
     )
     assert res_bad.status_code == 400
 
-    # Valid 16kHz mono PCM WAV -> 200 with mocked recognizer output (no offline network dependency)
+    # Pure silence (0% mic amplitude) -> 422 diagnostic without calling network STT
     import wave
     import speech_recognition as sr
 
+    silent_buf = io.BytesIO()
+    with wave.open(silent_buf, 'wb') as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b'\x00\x00' * 1600)
+    silent_buf.seek(0)
+    res_silent = client.post(
+        '/api/assistant/transcribe',
+        data={'language': 'mr', 'audio': (silent_buf, 'silent.wav')},
+        content_type='multipart/form-data',
+    )
+    assert res_silent.status_code == 422
+    assert 'silence' in res_silent.get_json()['error'].lower()
+
+    # Valid non-silent 16kHz mono PCM WAV -> 200 with mocked recognizer output
     wav_buf = io.BytesIO()
     with wave.open(wav_buf, 'wb') as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(16000)
-        wf.writeframes(b'\x00\x00' * 1600)
+        wf.writeframes(b'\x00\x04' * 1600)
     wav_buf.seek(0)
 
     monkeypatch.setattr(sr.Recognizer, 'recognize_google', lambda self, audio_data, language='en-IN': 'मला खोकला झाला आहे')

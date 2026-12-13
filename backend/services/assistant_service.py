@@ -1947,10 +1947,50 @@ def process_assistant_query(query, lang='en', user_name='Patient'):
         }
 
 
+def _normalize_pcm_wav_if_quiet(wav_bytes: bytes):
+    """Detect silence (max amplitude < 40) and normalize quiet 16-bit PCM WAVs for better STT accuracy."""
+    import array
+    import wave
+
+    try:
+        with wave.open(io.BytesIO(wav_bytes), 'rb') as wf:
+            params = wf.getparams()
+            if params.sampwidth != 2:
+                return wav_bytes, False
+            pcm = array.array('h')
+            pcm.frombytes(wf.readframes(params.nframes))
+    except Exception:
+        return None, False
+
+    if len(pcm) == 0:
+        return wav_bytes, True
+
+    max_amp = max((abs(s) for s in pcm), default=0)
+    if max_amp < 40:
+        return wav_bytes, True
+
+    if max_amp >= 18000:
+        return wav_bytes, False
+
+    gain = min(15.0, 24000.0 / float(max_amp))
+    boosted = array.array('h', (max(-32768, min(32767, int(s * gain))) for s in pcm))
+    out_buf = io.BytesIO()
+    with wave.open(out_buf, 'wb') as out_wf:
+        out_wf.setparams(params)
+        out_wf.writeframes(boosted.tobytes())
+    return out_buf.getvalue(), False
+
+
 def transcribe_voice_wav(wav_bytes: bytes, lang: str = 'en') -> dict:
     """Transcribe a 16kHz PCM WAV buffer into text in EN/HI/MR for browsers without Web Speech."""
     if not wav_bytes or len(wav_bytes) < 100:
         return {'success': False, 'status': 400, 'error': 'Empty or invalid audio recording.'}
+
+    normalized_bytes, is_silent = _normalize_pcm_wav_if_quiet(wav_bytes)
+    if normalized_bytes is None:
+        return {'success': False, 'status': 400, 'error': 'Unsupported audio format; expected PCM WAV.'}
+    if is_silent:
+        return {'success': False, 'status': 422, 'error': 'Microphone captured silence (0% audio). Please check your mic.'}
 
     try:
         import speech_recognition as sr
@@ -1967,7 +2007,7 @@ def transcribe_voice_wav(wav_bytes: bytes, lang: str = 'en') -> dict:
 
     recognizer = sr.Recognizer()
     try:
-        with sr.AudioFile(io.BytesIO(wav_bytes)) as source:
+        with sr.AudioFile(io.BytesIO(normalized_bytes)) as source:
             audio_data = recognizer.record(source)
     except Exception:
         return {'success': False, 'status': 400, 'error': 'Unsupported audio format; expected PCM WAV.'}

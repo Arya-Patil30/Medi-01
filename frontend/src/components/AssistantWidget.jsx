@@ -66,6 +66,8 @@ export default function AssistantWidget() {
   const [isRecordingWav, setIsRecordingWav] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [micLevel, setMicLevel] = useState(0);
+  const [offerDirectRecord, setOfferDirectRecord] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState(null);
   const [autoSpeak, setAutoSpeak] = useState(true);
@@ -223,16 +225,28 @@ export default function AssistantWidget() {
     wavRecorderRef.current = null;
     setIsRecordingWav(false);
     setRecordingSeconds(0);
+    setMicLevel(0);
     if (!recorder) return;
 
-    const wavBlob = recorder.stop();
+    const result = recorder.stop();
+    const wavBlob = result?.blob || null;
+    const peak = result?.peak || 0;
     if (!wavBlob) {
       setVoiceError(mapSpeechError('no-speech'));
+      return;
+    }
+    if (peak < 0.0015) {
+      setVoiceError(tr(
+        "Microphone captured 0% audio. Check that your mic is unmuted and selected in Windows / browser settings.",
+        "माइक्रोफ़ोन से कोई आवाज़ (0%) नहीं आई। कृपया Windows / ब्राउज़र में माइक अनम्यूट और सही सेटिंग जांचें।",
+        "मायक्रोफोनमधून कोणताही आवाज (0%) आला नाही. कृपया Windows / ब्राउझरमध्ये माइक सुरू असल्याची खात्री करा."
+      ));
       return;
     }
 
     setIsTranscribing(true);
     setVoiceError('');
+    setOfferDirectRecord(false);
     try {
       const formData = new FormData();
       formData.append('audio', wavBlob, 'voice.wav');
@@ -263,10 +277,12 @@ export default function AssistantWidget() {
     stopSpeaking();
     clearVoiceTimers();
     setVoiceError('');
+    setOfferDirectRecord(false);
+    setMicLevel(0);
     setLiveTranscript('');
 
     try {
-      const recorder = await startWavRecorder();
+      const recorder = await startWavRecorder((lvl) => setMicLevel(lvl));
       wavRecorderRef.current = recorder;
       setIsRecordingWav(true);
       setRecordingSeconds(0);
@@ -368,6 +384,7 @@ export default function AssistantWidget() {
         startWavFallbackRecording();
         return;
       }
+      setOfferDirectRecord(errCode === 'no-speech');
       setVoiceError(mapSpeechError(errCode));
     };
 
@@ -801,13 +818,21 @@ export default function AssistantWidget() {
                     {tr('Converting voice to text...', 'आवाज को टेक्स्ट में बदल रहे हैं...', 'आवाज टेक्स्टमध्ये बदलत आहे...')}
                   </span>
                 ) : isRecordingWav ? (
-                  <span className="font-semibold truncate">
-                    {tr(
-                      `Recording mic (${recordingSeconds}s)... Speak symptom & tap Send`,
-                      `माइक रिकॉर्डिंग (${recordingSeconds}s)... बोलें और भेजें दबाएं`,
-                      `माइक रेकॉर्डिंग (${recordingSeconds}s)... बोला आणि पाठवा दाबा`
-                    )}
-                  </span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-semibold truncate">
+                      {tr(
+                        `Recording (${recordingSeconds}s • Mic ${micLevel}%)... Tap Send`,
+                        `रिकॉर्डिंग (${recordingSeconds}s • माइक ${micLevel}%)... बोलकर भेजें`,
+                        `रेकॉर्डिंग (${recordingSeconds}s • माइक ${micLevel}%)... बोलून पाठवा`
+                      )}
+                    </span>
+                    <div className="w-12 h-2 bg-red-200 rounded-full overflow-hidden shrink-0">
+                      <div
+                        className="h-full bg-emerald-600 transition-all duration-100"
+                        style={{ width: `${Math.max(4, micLevel)}%` }}
+                      />
+                    </div>
+                  </div>
                 ) : (
                   <>
                     <span className="font-semibold shrink-0">
@@ -836,7 +861,27 @@ export default function AssistantWidget() {
           {voiceError && (
             <div className="px-3 py-1.5 bg-amber-50 border-t border-amber-200 text-[11px] text-amber-800 flex items-center justify-between gap-2">
               <span className="leading-snug">{voiceError}</span>
-              <button type="button" onClick={() => setVoiceError('')} className="ml-2 font-bold shrink-0">✕</button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {offerDirectRecord && !isRecordingWav && !isTranscribing && (
+                  <button
+                    type="button"
+                    onClick={startWavFallbackRecording}
+                    className="bg-sky-600 hover:bg-sky-700 text-white font-bold px-2 py-0.5 rounded text-[10px]"
+                  >
+                    {tr('Record Mic', 'माइक रिकॉर्ड करें', 'माइक रेकॉर्ड करा')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVoiceError('');
+                    setOfferDirectRecord(false);
+                  }}
+                  className="ml-1 font-bold shrink-0"
+                >
+                  ✕
+                </button>
+              </div>
             </div>
           )}
 
