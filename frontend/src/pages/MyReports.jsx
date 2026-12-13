@@ -8,12 +8,13 @@ import {
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { translateTerm } from '../utils/localizeContent';
-import { apiUrl } from '../utils/api';
+import { apiFetch, extractApiError, formatNetworkError } from '../utils/api';
 import { PatientPortalLogo, UrgencyBadge } from '../components/RoleBadges';
 
 export default function MyReports() {
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
   const [modalityFilter, setModalityFilter] = useState('all');
   const [severityFilter, setSeverityFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -24,22 +25,27 @@ export default function MyReports() {
 
   const fetchReports = async () => {
     setLoading(true);
+    setErrorMsg('');
     try {
       if (!token) {
         setReports([]);
         return;
       }
-      const res = await fetch(apiUrl('/api/reports'), {
-        headers: { 'Authorization': `Bearer ${token}` }
+      const res = await apiFetch('/api/reports', {
+        headers: { 'Authorization': `Bearer ${token}` },
+        timeoutMs: 30000,
+        actionLabel: 'loading medical reports'
       });
       if (res.ok) {
         const data = await res.json();
         setReports(data.reports || []);
       } else {
+        setErrorMsg(await extractApiError(res, 'Could not load your medical reports.'));
         setReports([]);
       }
     } catch (err) {
       console.warn('Could not fetch user reports:', err);
+      setErrorMsg(formatNetworkError(err, 'loading medical reports'));
       setReports([]);
     } finally {
       setLoading(false);
@@ -57,16 +63,21 @@ export default function MyReports() {
 
     try {
       if (token) {
-        await fetch(apiUrl(`/api/reports/${reportId}`), {
+        const res = await apiFetch(`/api/reports/${reportId}`, {
           method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` }
+          headers: { Authorization: `Bearer ${token}` },
+          timeoutMs: 25000,
+          actionLabel: 'deleting report'
         });
+        if (!res.ok) {
+          throw new Error(await extractApiError(res, 'Failed to delete report'));
+        }
       }
+      setReports(prev => prev.filter(r => r.id !== reportId));
     } catch (e) {
       console.warn(e);
+      setErrorMsg(formatNetworkError(e, 'deleting report'));
     }
-
-    setReports(prev => prev.filter(r => r.id !== reportId));
   };
 
   const filteredReports = reports.filter(r => {
@@ -128,6 +139,19 @@ export default function MyReports() {
             >
               {t('nav_login')}
             </Link>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-xs sm:text-sm text-rose-700 font-semibold flex items-center justify-between gap-3">
+            <span>{errorMsg}</span>
+            <button
+              type="button"
+              onClick={fetchReports}
+              className="px-3 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 text-xs font-bold shrink-0"
+            >
+              {tr('Retry', 'पुनः प्रयास करें', 'पुन्हा प्रयत्न करा')}
+            </button>
           </div>
         )}
 

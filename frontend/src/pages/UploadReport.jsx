@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Upload, FileText, CheckCircle2, AlertTriangle, AlertCircle,
@@ -7,7 +7,8 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
-import { apiUrl } from '../utils/api';
+import { apiFetch, warmUpBackend, extractApiError, formatNetworkError } from '../utils/api';
+import { prepareReportFileForUpload } from '../utils/reportUpload';
 import { uploadFileToStorage, db } from '../firebase';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
 
@@ -22,7 +23,7 @@ export default function UploadReport() {
   const [errorMsg, setErrorMsg] = useState('');
 
   const navigate = useNavigate();
-  const { language, t } = useLanguage();
+  const { language, t, tr } = useLanguage();
   const { token, isAuthenticated } = useAuth();
 
   const stages = [
@@ -107,18 +108,41 @@ export default function UploadReport() {
     }
   ];
 
+  useEffect(() => {
+    warmUpBackend();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl) {
+        try { URL.revokeObjectURL(previewUrl); } catch {}
+      }
+    };
+  }, [previewUrl]);
+
   const handleFileChange = (e) => {
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
       setSelectedFile(file);
       setErrorMsg('');
       if (!reportTitle) {
-        setReportTitle(file.name.replace(/\.[^/.]+$/, "").replace(/[-_]/g, " "));
+        setReportTitle((file.name || 'Medical Report').replace(/\.[^/.]+$/, "").replace(/[-_]/g, " "));
       }
-      if (file.type.startsWith('image/')) {
-        setPreviewUrl(URL.createObjectURL(file));
+      if (file.type && file.type.startsWith('image/')) {
+        const nextUrl = URL.createObjectURL(file);
+        setPreviewUrl((prev) => {
+          if (prev) {
+            try { URL.revokeObjectURL(prev); } catch {}
+          }
+          return nextUrl;
+        });
       } else {
-        setPreviewUrl(null);
+        setPreviewUrl((prev) => {
+          if (prev) {
+            try { URL.revokeObjectURL(prev); } catch {}
+          }
+          return null;
+        });
       }
     }
   };
@@ -169,51 +193,50 @@ export default function UploadReport() {
 
     try {
       const result = await runAnalysisStages(async () => {
-        // Fast Firebase Cloud Storage upload with 1.2s timeout fallback
-        let fbData = null;
-        try {
-          const timeoutPromise = new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('Storage timeout')), 1200)
-          );
-          fbData = await Promise.race([uploadFileToStorage(selectedFile), timeoutPromise]);
-        } catch (storageErr) {
-          console.warn('Firebase storage fast fallback (local direct):', storageErr?.message || storageErr);
-        }
+        setStatusMessage('Optimizing medical report for upload...');
+        const preparedFile = await prepareReportFileForUpload(selectedFile);
 
         const formData = new FormData();
-        formData.append('file', selectedFile);
-        formData.append('title', reportTitle || selectedFile.name);
+        formData.append('file', preparedFile, preparedFile.name);
+        formData.append('title', reportTitle || preparedFile.name);
         formData.append('report_type', modality);
-        if (fbData && fbData.downloadUrl) {
-          formData.append('firebase_url', fbData.downloadUrl);
-        }
 
         const headers = {};
         if (token) {
           headers['Authorization'] = `Bearer ${token}`;
         }
 
-        const res = await fetch(apiUrl('/api/reports/upload'), {
+        setStatusMessage('Running clinical OCR & AI evaluation...');
+        const res = await apiFetch('/api/reports/upload', {
           method: 'POST',
           headers,
-          body: formData
+          body: formData,
+          timeoutMs: 90000,
+          actionLabel: 'report upload & analysis',
+          onStatus: (msg) => setStatusMessage(msg)
         });
 
         if (!res.ok) {
-          throw new Error('Server analysis failed. Please try a demo scenario or another file.');
+          throw new Error(await extractApiError(res, 'Server analysis failed. Please try a demo scenario or another file.'));
         }
 
         const data = await res.json();
+
+        // Fire-and-forget Firebase Cloud backup after successful analysis
+        uploadFileToStorage(preparedFile).catch((storageErr) => {
+          console.warn('Firebase storage background backup:', storageErr?.message || storageErr);
+        });
+
         return data.report;
       });
 
       if (result) {
         // Cache report in session and navigate immediately
-        sessionStorage.setItem('current_analyzed_report', JSON.stringify(result));
+        try { sessionStorage.setItem('current_analyzed_report', JSON.stringify(result)); } catch {}
         navigate(`/analysis/${result.id || 'current'}`, { state: { report: result } });
       }
     } catch (err) {
-      setErrorMsg(err.message || 'Error processing report.');
+      setErrorMsg(formatNetworkError(err, 'report upload & analysis'));
     }
   };
 
@@ -222,14 +245,17 @@ export default function UploadReport() {
       const result = await runAnalysisStages(async () => {
         const headers = {};
         if (token) headers['Authorization'] = `Bearer ${token}`;
-        
-        const res = await fetch(apiUrl(`/api/reports/analyze-scenario/${scenarioId}`), {
+
+        const res = await apiFetch(`/api/reports/analyze-scenario/${scenarioId}`, {
           method: 'POST',
-          headers
+          headers,
+          timeoutMs: 45000,
+          actionLabel: 'demo scenario analysis',
+          onStatus: (msg) => setStatusMessage(msg)
         });
 
         if (!res.ok) {
-          throw new Error('Failed to load clinical scenario.');
+          throw new Error(await extractApiError(res, 'Failed to load clinical scenario.'));
         }
 
         const data = await res.json();
@@ -237,11 +263,11 @@ export default function UploadReport() {
       });
 
       if (result) {
-        sessionStorage.setItem('current_analyzed_report', JSON.stringify(result));
+        try { sessionStorage.setItem('current_analyzed_report', JSON.stringify(result)); } catch {}
         navigate(`/analysis/${result.id || 'demo'}`, { state: { report: result } });
       }
     } catch (err) {
-      setErrorMsg(err.message || 'Error analyzing scenario.');
+      setErrorMsg(formatNetworkError(err, 'demo scenario analysis'));
     }
   };
 
@@ -349,7 +375,7 @@ export default function UploadReport() {
                 type="file"
                 id="file-upload"
                 onChange={handleFileChange}
-                accept=".pdf,.png,.jpg,.jpeg,.dcm"
+                accept="application/pdf,.pdf,image/*,.dcm"
                 className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                 disabled={isAnalyzing}
               />

@@ -10,7 +10,8 @@ import {
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { translateTerm, localizeReport, localizeDoctor, localizeName } from '../utils/localizeContent';
-import { apiUrl } from '../utils/api';
+import { apiUrl, apiFetch, warmUpBackend, extractApiError, formatNetworkError } from '../utils/api';
+import { prepareReportFileForUpload } from '../utils/reportUpload';
 import { speakMultilingualText, stopSpeechPlayback } from '../utils/voiceSpeech';
 import { uploadFileToStorage, db } from '../firebase';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
@@ -101,17 +102,41 @@ export default function ReportAnalyzer() {
       setErrorMsg('');
       // Clear stale lab values when choosing a new document so imaging scans aren't overridden
       setManualForm(EMPTY_MANUAL_FORM);
-      setReportTitle(file.name.replace(/\.[^/.]+$/, ''));
+      setReportTitle((file.name || 'Medical Report').replace(/\.[^/.]+$/, ''));
       if (file.type && file.type.startsWith('image/')) {
         const previewUrl = URL.createObjectURL(file);
-        setImagePreviewUrl(previewUrl);
+        setImagePreviewUrl((prev) => {
+          if (prev) {
+            try { URL.revokeObjectURL(prev); } catch {}
+          }
+          return previewUrl;
+        });
         setShowQuickEntryWithFile(false);
       } else {
-        setImagePreviewUrl(null);
+        setImagePreviewUrl((prev) => {
+          if (prev) {
+            try { URL.revokeObjectURL(prev); } catch {}
+          }
+          return null;
+        });
         setShowQuickEntryWithFile(false);
       }
     }
   };
+
+  // Pre-warm backend on page mount so mobile/sleeping servers respond quickly on submit
+  useEffect(() => {
+    warmUpBackend();
+  }, []);
+
+  // Revoke any active object URL on unmount to prevent mobile browser memory leaks
+  useEffect(() => {
+    return () => {
+      if (imagePreviewUrl) {
+        try { URL.revokeObjectURL(imagePreviewUrl); } catch {}
+      }
+    };
+  }, [imagePreviewUrl]);
 
   // Helper to trigger 3D anatomy view on the primary affected organ and auto-open issues view
   const syncAnatomyWithResult = (reportData) => {
@@ -144,17 +169,27 @@ export default function ReportAnalyzer() {
       return;
     }
     if (reportId && !isNaN(reportId)) {
-      fetch(apiUrl(`/api/reports/${reportId}`), {
-        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      apiFetch(`/api/reports/${reportId}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        timeoutMs: 30000,
+        actionLabel: 'loading report details'
       })
-        .then(res => res.json())
+        .then(async (res) => {
+          if (!res.ok) {
+            throw new Error(await extractApiError(res, 'Could not load report details'));
+          }
+          return res.json();
+        })
         .then(data => {
           if (data.report) {
             setAnalysisResult(data.report);
             syncAnatomyWithResult(data.report);
           }
         })
-        .catch(console.error);
+        .catch((err) => {
+          console.error('Fetch report by id error:', err);
+          setErrorMsg(formatNetworkError(err, 'loading report details'));
+        });
       return;
     }
     const cached = sessionStorage.getItem('current_analyzed_report');
@@ -194,8 +229,16 @@ export default function ReportAnalyzer() {
     params.set('limit', '4');
 
     setLoadingDoctors(true);
-    fetch(apiUrl(`/api/doctors/recommend?${params.toString()}`))
-      .then(res => res.json())
+    apiFetch(`/api/doctors/recommend?${params.toString()}`, {
+      timeoutMs: 25000,
+      actionLabel: 'loading doctor recommendations'
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(await extractApiError(res, 'Could not load doctor recommendations'));
+        }
+        return res.json();
+      })
       .then(data => {
         setSuggestedDoctors(data.doctors || []);
         setSeverityTriage(data.severity_triage || analysisResult.severity_triage || null);
@@ -226,7 +269,7 @@ export default function ReportAnalyzer() {
     setIsSubmittingBooking(true);
     setBookingError('');
     try {
-      const res = await fetch(apiUrl('/api/appointments'), {
+      const res = await apiFetch('/api/appointments', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -237,15 +280,17 @@ export default function ReportAnalyzer() {
           appointment_date: bookingDate,
           time_slot: selectedSlot,
           symptoms_description: bookingSymptoms
-        })
+        }),
+        timeoutMs: 30000,
+        actionLabel: 'booking appointment'
       });
-      const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Failed to book appointment');
+        throw new Error(await extractApiError(res, 'Failed to book appointment'));
       }
+      const data = await res.json();
       setBookingSuccess(data.appointment);
     } catch (err) {
-      setBookingError(err.message);
+      setBookingError(formatNetworkError(err, 'booking appointment'));
     } finally {
       setIsSubmittingBooking(false);
     }
@@ -281,80 +326,53 @@ export default function ReportAnalyzer() {
     const startTime = performance.now();
     setIsAnalyzing(true);
     setErrorMsg('');
-    setUploadStatusText('Extracting biomarkers & analyzing reference ranges with fast OCR...');
+    setUploadStatusText('Preparing & optimizing document for mobile/desktop analysis...');
     setFirebaseUploadInfo(null);
     setFirestoreDocInfo(null);
     setFirebaseNotice('');
 
-    // Prepare upload payload immediately - 0ms delay
-    const formData = new FormData();
-    formData.append('file', selectedFile);
-    formData.append('title', reportTitle || selectedFile.name);
-    formData.append('report_type', uploadModality || 'Medical Report');
-    if (uploadModality) {
-      formData.append('modality', uploadModality);
-    }
-    if (uploadBonePart) {
-      formData.append('bone_part', uploadBonePart);
-    }
-
-    // Only pass manual blood biomarkers if user did not specify an imaging scan (X-ray/MRI/CT/USG/ECG)
-    const isImagingSelection = ['xray', 'mri', 'ct_scan', 'ultrasound', 'ecg'].includes(uploadModality);
-    const activeValues = Object.fromEntries(
-      Object.entries(manualForm).filter(([_, v]) => v !== '' && v !== null)
-    );
-    if (!isImagingSelection && Object.keys(activeValues).length > 0) {
-      formData.append('manual_data', JSON.stringify(activeValues));
-    }
-
-    // Fire-and-forget Firebase Cloud backup in the background without blocking OCR analysis
-    (async () => {
-      try {
-        const fbData = await uploadFileToStorage(selectedFile);
-        setFirebaseUploadInfo(fbData);
-      } catch (fbErr) {
-        console.warn('Firebase Storage background notice:', fbErr.message);
-        try {
-          if (selectedFile.size < 800 * 1024) {
-            const reader = new FileReader();
-            reader.onload = async () => {
-              try {
-                const docRef = await addDoc(collection(db, 'patient_reports_data'), {
-                  title: reportTitle || selectedFile.name,
-                  fileName: selectedFile.name,
-                  fileSize: selectedFile.size,
-                  fileType: selectedFile.type,
-                  imageData: reader.result,
-                  createdAt: serverTimestamp()
-                });
-                setFirestoreDocInfo({
-                  id: docRef.id,
-                  collection: 'patient_reports_data',
-                  fileName: selectedFile.name
-                });
-              } catch (_) {}
-            };
-            reader.readAsDataURL(selectedFile);
-          }
-        } catch (_) {}
-      }
-    })();
-
     try {
+      // Materialize mobile content-URI files and downscale large phone camera photos cleanly
+      const preparedFile = await prepareReportFileForUpload(selectedFile);
+
+      setUploadStatusText('Extracting biomarkers & analyzing reference ranges with fast OCR...');
+
+      const formData = new FormData();
+      formData.append('file', preparedFile, preparedFile.name);
+      formData.append('title', reportTitle || preparedFile.name);
+      formData.append('report_type', uploadModality || 'Medical Report');
+      if (uploadModality) {
+        formData.append('modality', uploadModality);
+      }
+      if (uploadBonePart) {
+        formData.append('bone_part', uploadBonePart);
+      }
+
+      // Only pass manual blood biomarkers if user did not specify an imaging scan (X-ray/MRI/CT/USG/ECG)
+      const isImagingSelection = ['xray', 'mri', 'ct_scan', 'ultrasound', 'ecg'].includes(uploadModality);
+      const activeValues = Object.fromEntries(
+        Object.entries(manualForm).filter(([_, v]) => v !== '' && v !== null)
+      );
+      if (!isImagingSelection && Object.keys(activeValues).length > 0) {
+        formData.append('manual_data', JSON.stringify(activeValues));
+      }
+
       const headers = {};
       if (token) {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      const res = await fetch(apiUrl('/api/reports/upload'), {
+      const res = await apiFetch('/api/reports/upload', {
         method: 'POST',
-        headers: headers,
-        body: formData
+        headers,
+        body: formData,
+        timeoutMs: 90000,
+        actionLabel: 'report upload & analysis',
+        onStatus: (msg) => setUploadStatusText(msg)
       });
 
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.message || 'Analysis failed. Please check the document format.');
+        throw new Error(await extractApiError(res, 'Analysis failed. Please check the document format.'));
       }
 
       const data = await res.json();
@@ -365,11 +383,45 @@ export default function ReportAnalyzer() {
       setAnalysisResult(data.report);
       try { sessionStorage.setItem('current_analyzed_report', JSON.stringify(data.report)); } catch (e) {}
       syncAnatomyWithResult(data.report);
+
+      // Run Firebase Cloud backup after analysis completes so mobile upload bandwidth is not split
+      (async () => {
+        try {
+          const fbData = await uploadFileToStorage(preparedFile);
+          setFirebaseUploadInfo(fbData);
+        } catch (fbErr) {
+          console.warn('Firebase Storage background notice:', fbErr?.message || fbErr);
+          try {
+            if (preparedFile.size < 800 * 1024) {
+              const reader = new FileReader();
+              reader.onload = async () => {
+                try {
+                  const docRef = await addDoc(collection(db, 'patient_reports_data'), {
+                    title: reportTitle || preparedFile.name,
+                    fileName: preparedFile.name,
+                    fileSize: preparedFile.size,
+                    fileType: preparedFile.type,
+                    imageData: reader.result,
+                    createdAt: serverTimestamp()
+                  });
+                  setFirestoreDocInfo({
+                    id: docRef.id,
+                    collection: 'patient_reports_data',
+                    fileName: preparedFile.name
+                  });
+                } catch (_) {}
+              };
+              reader.readAsDataURL(preparedFile);
+            }
+          } catch (_) {}
+        }
+      })();
     } catch (err) {
       console.error('Report upload analysis error:', err);
-      setErrorMsg(err.message || 'Failed to process report. Please ensure file is valid or try entering values manually.');
+      setErrorMsg(formatNetworkError(err, 'report upload & analysis'));
     } finally {
       setIsAnalyzing(false);
+      setUploadStatusText('');
     }
   };
 
@@ -389,20 +441,22 @@ export default function ReportAnalyzer() {
       const headers = { 'Content-Type': 'application/json' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
-      const res = await fetch(apiUrl('/api/reports/analyze'), {
+      const res = await apiFetch('/api/reports/analyze', {
         method: 'POST',
-        headers: headers,
+        headers,
         body: JSON.stringify({
           title: reportTitle || 'Clinical Report Text Analysis',
           text: pastedText,
           ...(pasteModality ? { modality: pasteModality } : {}),
           ...(pasteBonePart ? { bone_part: pasteBonePart } : {})
-        })
+        }),
+        timeoutMs: 45000,
+        actionLabel: 'report text analysis',
+        onStatus: (msg) => setUploadStatusText(msg)
       });
 
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.message || 'Text analysis failed.');
+        throw new Error(await extractApiError(res, 'Text analysis failed.'));
       }
 
       const data = await res.json();
@@ -411,9 +465,10 @@ export default function ReportAnalyzer() {
       syncAnatomyWithResult(data.report);
     } catch (err) {
       console.error('Pasted text analysis error:', err);
-      setErrorMsg(err.message || 'Could not analyze pasted text. Please verify formatting.');
+      setErrorMsg(formatNetworkError(err, 'report text analysis'));
     } finally {
       setIsAnalyzing(false);
+      setUploadStatusText('');
     }
   };
 
@@ -449,18 +504,20 @@ export default function ReportAnalyzer() {
       const headers = { 'Content-Type': 'application/json' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
-      const res = await fetch(apiUrl('/api/reports/analyze'), {
+      const res = await apiFetch('/api/reports/analyze', {
         method: 'POST',
-        headers: headers,
+        headers,
         body: JSON.stringify({
           title: reportTitle || 'Direct Biomarker Panel Evaluation',
           manual_data: payloadManualData
-        })
+        }),
+        timeoutMs: 45000,
+        actionLabel: 'biomarker analysis',
+        onStatus: (msg) => setUploadStatusText(msg)
       });
 
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.message || 'Biomarker analysis failed.');
+        throw new Error(await extractApiError(res, 'Biomarker analysis failed.'));
       }
 
       const data = await res.json();
@@ -469,9 +526,10 @@ export default function ReportAnalyzer() {
       syncAnatomyWithResult(data.report);
     } catch (err) {
       console.error('Manual biomarker analysis error:', err);
-      setErrorMsg(err.message || 'Could not evaluate entered biomarkers.');
+      setErrorMsg(formatNetworkError(err, 'biomarker analysis'));
     } finally {
       setIsAnalyzing(false);
+      setUploadStatusText('');
     }
   };
 
@@ -663,7 +721,7 @@ export default function ReportAnalyzer() {
               </p>
             </div>
 
-            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-2xl">
+            <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-2xl w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => setActiveTab('upload')}
@@ -720,7 +778,7 @@ export default function ReportAnalyzer() {
                   </label>
                   <input
                     type="file"
-                    accept=".pdf,image/png,image/jpeg,image/webp"
+                    accept="application/pdf,.pdf,image/*"
                     onChange={handleFileChange}
                     className="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100 cursor-pointer"
                   />
@@ -775,12 +833,12 @@ export default function ReportAnalyzer() {
               </div>
 
               {selectedFile && (
-                <div className="p-3 bg-teal-50/70 border border-teal-200 rounded-xl flex items-center justify-between text-xs text-teal-900 font-medium">
-                  <div className="flex items-center gap-2">
-                    <FileText className="w-4 h-4 text-teal-600" />
-                    <span>{selectedFile.name} ({(selectedFile.size / 1024).toFixed(1)} KB)</span>
+                <div className="p-3 bg-teal-50/70 border border-teal-200 rounded-xl flex items-center justify-between gap-2 text-xs text-teal-900 font-medium">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FileText className="w-4 h-4 text-teal-600 shrink-0" />
+                    <span className="truncate">{selectedFile.name} ({(selectedFile.size / 1024).toFixed(1)} KB)</span>
                   </div>
-                  <button type="button" onClick={() => { setSelectedFile(null); setImagePreviewUrl(null); }} className="text-teal-700 hover:text-rose-600">
+                  <button type="button" onClick={() => { setSelectedFile(null); setImagePreviewUrl(null); }} className="text-teal-700 hover:text-rose-600 shrink-0">
                     <X className="w-4 h-4" />
                   </button>
                 </div>
@@ -956,7 +1014,7 @@ export default function ReportAnalyzer() {
                   {isAnalyzing ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>{tr('Analyzing medical document...', 'रिपोर्ट का विश्लेषण हो रहा है...', 'अहवालाचे विश्लेषण सुरू आहे...')}</span>
+                      <span>{uploadStatusText || tr('Analyzing medical document...', 'रिपोर्ट का विश्लेषण हो रहा है...', 'अहवालाचे विश्लेषण सुरू आहे...')}</span>
                     </>
                   ) : (
                     <>

@@ -1,5 +1,5 @@
 import os
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 from flask_cors import CORS
 from config import Config
 from models import db
@@ -27,8 +27,26 @@ def create_app(config_class=Config):
     app = Flask(__name__)
     app.config.from_object(config_class)
 
-    # Enable CORS for frontend Vite dev and production
-    CORS(app, resources={r"/api/*": {"origins": "*"}}, supports_credentials=True)
+    # Enable CORS for frontend Vite dev and production across all routes and error responses
+    CORS(
+        app,
+        resources={r"/*": {"origins": "*"}},
+        supports_credentials=True,
+        allow_headers=["Content-Type", "Authorization", "Accept", "X-Requested-With"],
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        max_age=3600,
+    )
+
+    @app.after_request
+    def ensure_cors_headers(response):
+        origin = request.headers.get('Origin')
+        if origin and 'Access-Control-Allow-Origin' not in response.headers:
+            response.headers['Access-Control-Allow-Origin'] = origin
+            response.headers['Access-Control-Allow-Credentials'] = 'true'
+            response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, Accept, X-Requested-With'
+            response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, PATCH, DELETE, OPTIONS'
+            response.vary.add('Origin')
+        return response
 
     # Initialize extensions
     db.init_app(app)
@@ -62,6 +80,17 @@ def create_app(config_class=Config):
     @app.errorhandler(404)
     def not_found(error):
         return jsonify({'error': 'Resource Not Found', 'message': str(error)}), 404
+
+    @app.errorhandler(405)
+    def method_not_allowed(error):
+        return jsonify({'error': 'Method Not Allowed', 'message': str(error)}), 405
+
+    @app.errorhandler(413)
+    def request_entity_too_large(error):
+        return jsonify({
+            'error': 'File Too Large',
+            'message': 'Uploaded file exceeds the 16 MB size limit. Please upload a smaller PDF or compressed image.'
+        }), 413
 
     @app.errorhandler(500)
     def internal_server_error(error):

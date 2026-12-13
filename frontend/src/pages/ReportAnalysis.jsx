@@ -8,14 +8,14 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
-import { apiUrl } from '../utils/api';
+import { apiFetch, extractApiError, formatNetworkError } from '../utils/api';
 import { speakMultilingualText, stopSpeechPlayback } from '../utils/voiceSpeech';
 
 export default function ReportAnalysis() {
   const location = useLocation();
   const { reportId } = useParams();
   const navigate = useNavigate();
-  const { language, t } = useLanguage();
+  const { language, t, tr } = useLanguage();
   const { token } = useAuth();
 
   const [report, setReport] = useState(null);
@@ -60,8 +60,14 @@ export default function ReportAnalysis() {
     try {
       const headers = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      const res = await fetch(apiUrl(`/api/reports/${id}`), { headers });
-      if (!res.ok) throw new Error('Report not found');
+      const res = await apiFetch(`/api/reports/${id}`, {
+        headers,
+        timeoutMs: 30000,
+        actionLabel: 'loading report analysis'
+      });
+      if (!res.ok) {
+        throw new Error(await extractApiError(res, 'Report not found'));
+      }
       const data = await res.json();
       setReport(data.report);
     } catch (err) {
@@ -75,13 +81,18 @@ export default function ReportAnalysis() {
   const loadDefaultDemo = async () => {
     setLoading(true);
     try {
-      const res = await fetch(apiUrl('/api/reports/analyze-scenario/xray_pneumonia'), { method: 'POST' });
-      if (res.ok) {
-        const data = await res.json();
-        setReport(data.report);
+      const res = await apiFetch('/api/reports/analyze-scenario/xray_pneumonia', {
+        method: 'POST',
+        timeoutMs: 35000,
+        actionLabel: 'loading sample report analysis'
+      });
+      if (!res.ok) {
+        throw new Error(await extractApiError(res, 'Failed to load report analysis.'));
       }
+      const data = await res.json();
+      setReport(data.report);
     } catch (err) {
-      setErrorMsg('Failed to load report analysis.');
+      setErrorMsg(formatNetworkError(err, 'loading report analysis'));
     } finally {
       setLoading(false);
     }
@@ -135,7 +146,7 @@ export default function ReportAnalysis() {
         <div className="bg-white rounded-3xl p-8 border border-slate-200 shadow-md text-center max-w-md w-full space-y-4">
           <AlertCircle className="w-12 h-12 text-amber-500 mx-auto" />
           <h2 className="text-lg font-bold text-slate-800">{tr('No Report Selected', 'कोई रिपोर्ट चयनित नहीं है', 'कोणताही अहवाल निवडलेला नाही')}</h2>
-          <p className="text-xs text-slate-500">{tr('Please upload a medical report or choose from the demo scenarios.', 'कृपया मेडिकल रिपोर्ट अपलोड करें या डेमो केस चुनें।', 'कृपया वैद्यकीय अहवाल अपलोड करा किंवा नमुना निवडा.')}</p>
+          <p className="text-xs text-slate-500">{errorMsg || tr('Please upload a medical report or choose from the demo scenarios.', 'कृपया मेडिकल रिपोर्ट अपलोड करें या डेमो केस चुनें।', 'कृपया वैद्यकीय अहवाल अपलोड करा किंवा नमुना निवडा.')}</p>
           <Link
             to="/upload"
             className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-sky-600 text-white font-bold text-xs"

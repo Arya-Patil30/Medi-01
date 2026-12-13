@@ -13,7 +13,8 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { AdminPortalLogo, UrgencyBadge } from '../components/RoleBadges';
 import { localizeScheme, localizeInsurance, localizeGoldenCard, translateTerm, localizeName } from '../utils/localizeContent';
-import { apiUrl } from '../utils/api';
+import { apiUrl, apiFetch, extractApiError, formatNetworkError } from '../utils/api';
+import { prepareReportFileForUpload } from '../utils/reportUpload';
 
 export default function AdminDashboard() {
   const { user, token, isAdmin, isAuthenticated } = useAuth();
@@ -288,18 +289,21 @@ export default function AdminDashboard() {
           formData.append('bone_part', uploadBonePart);
         }
         if (loadMode === 'file' && uploadFile) {
-          formData.append('file', uploadFile);
+          const preparedUpload = await prepareReportFileForUpload(uploadFile);
+          formData.append('file', preparedUpload, preparedUpload.name);
         } else if (loadMode === 'text') {
           formData.append('text', manualText);
         }
 
-        const res = await fetch(apiUrl('/api/admin/reports/upload-for-patient'), {
+        const res = await apiFetch('/api/admin/reports/upload-for-patient', {
           method: 'POST',
           headers: { 'Authorization': `Bearer ${token}` },
-          body: formData
+          body: formData,
+          timeoutMs: 90000,
+          actionLabel: 'patient report upload'
         });
-        const json = await res.json();
         if (res.ok) {
+          const json = await res.json();
           setDataLoadResult({
             success: true,
             message: json.message,
@@ -312,11 +316,14 @@ export default function AdminDashboard() {
           setUploadBonePart('');
           loadDashboardData();
         } else {
-          setDataLoadResult({ success: false, message: json.error || 'Upload failed' });
+          setDataLoadResult({
+            success: false,
+            message: await extractApiError(res, 'Upload failed')
+          });
         }
       }
     } catch (err) {
-      setDataLoadResult({ success: false, message: err.message });
+      setDataLoadResult({ success: false, message: formatNetworkError(err, 'patient report upload') });
     } finally {
       setIsSubmittingData(false);
     }

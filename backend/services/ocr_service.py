@@ -3,7 +3,7 @@ import io
 import re
 import hashlib
 import threading
-from PIL import Image
+from PIL import Image, ImageOps
 import pypdf
 
 # Content-hash cache for extracted OCR text (sub-millisecond repeat/re-analysis)
@@ -1223,8 +1223,8 @@ def group_ocr_boxes_into_lines(ocr_result):
 def optimize_image_for_fast_ocr(img_input, max_dimension=1350):
     """
     Downscales oversized camera scans (e.g. 4000x3000px) to optimal OCR resolution (max 1350px).
-    Reduces pixel processing volume by ~5x, accelerating ONNX inference dramatically
-    while preserving 100% of fine clinical text, numbers, and biomarkers.
+    Uses draft decoding + thumbnailing + EXIF orientation normalization so large mobile
+    camera photos preserve readability without spiking server memory.
     """
     try:
         if isinstance(img_input, bytes):
@@ -1234,15 +1234,32 @@ def optimize_image_for_fast_ocr(img_input, max_dimension=1350):
         else:
             img = img_input
 
+        try:
+            exif = img.getexif()
+            orientation = exif.get(274, 1) if exif else 1
+        except Exception:
+            orientation = 1
+
+        try:
+            img.draft('RGB', (max_dimension * 2, max_dimension * 2))
+        except Exception:
+            pass
+
         w, h = img.size
         if max(w, h) > max_dimension:
-            scale = max_dimension / float(max(w, h))
-            new_w = max(1, int(w * scale))
-            new_h = max(1, int(h * scale))
-            img = img.resize((new_w, new_h), Image.Resampling.BILINEAR)
+            img.thumbnail((max_dimension, max_dimension), Image.Resampling.BILINEAR)
 
         if img.mode not in ('RGB', 'L'):
             img = img.convert('RGB')
+
+        if orientation == 3:
+            img = img.rotate(180, expand=True)
+        elif orientation == 6:
+            img = img.rotate(270, expand=True)
+        elif orientation == 8:
+            img = img.rotate(90, expand=True)
+        elif orientation in (2, 4, 5, 7):
+            img = ImageOps.exif_transpose(img)
 
         buf = io.BytesIO()
         img.save(buf, format='JPEG', quality=85)

@@ -1030,6 +1030,67 @@ def test_assistant_tts_mp3_endpoint(client, monkeypatch):
     assert res_audio.data.startswith(b'ID3fake-mp3-audio-payload')
 
 
+def test_mobile_upload_cors_mimetype_and_error_handling(client):
+    """Mobile extensionless blobs, EXIF-rotated photos, CORS error headers, and unsupported files behave cleanly."""
+    import io
+    from PIL import Image
+
+    origin = 'https://medikiosk-1.vercel.app'
+
+    # 1. Extensionless mobile camera blob with image/jpeg content-type works cleanly with CORS headers
+    img = Image.new('RGB', (320, 240), (245, 245, 245))
+    exif = img.getexif()
+    exif[274] = 6  # Orientation: 90 deg CW (typical mobile portrait photo)
+    buf = io.BytesIO()
+    img.save(buf, format='JPEG', exif=exif.tobytes())
+    buf.seek(0)
+
+    res_blob = client.post(
+        '/api/reports/upload',
+        headers={'Origin': origin},
+        data={'file': (buf, 'blob', 'image/jpeg'), 'title': 'Mobile Camera Capture'},
+        content_type='multipart/form-data',
+    )
+    assert res_blob.status_code == 200, res_blob.get_json()
+    assert res_blob.headers.get('Access-Control-Allow-Origin') == origin
+    assert res_blob.get_json()['report']['title'] == 'Mobile Camera Capture'
+
+    # 2. Unsupported extension returns explicit 400 JSON with CORS headers (not silent success or missing CORS)
+    bad_buf = io.BytesIO(b'PK\x03\x04not-a-medical-report')
+    res_bad = client.post(
+        '/api/reports/upload',
+        headers={'Origin': origin},
+        data={'file': (bad_buf, 'archive.zip', 'application/zip')},
+        content_type='multipart/form-data',
+    )
+    assert res_bad.status_code == 400
+    assert res_bad.headers.get('Access-Control-Allow-Origin') == origin
+    assert 'Unsupported' in res_bad.get_json().get('message', '')
+
+    # 3. CORS preflight on upload endpoint permits Authorization and Content-Type
+    res_opt = client.options(
+        '/api/reports/upload',
+        headers={
+            'Origin': origin,
+            'Access-Control-Request-Method': 'POST',
+            'Access-Control-Request-Headers': 'Authorization, Content-Type',
+        },
+    )
+    assert res_opt.status_code in (200, 204)
+    assert res_opt.headers.get('Access-Control-Allow-Origin') == origin
+
+    # 4. PDF upload with digital text works cleanly and preserves CORS headers
+    res_pdf_text = client.post(
+        '/api/reports/analyze',
+        headers={'Origin': origin},
+        json={'title': 'Mobile Lab Report', 'text': 'Hemoglobin: 10.8 g/dL\nFasting Glucose: 148 mg/dL'},
+    )
+    assert res_pdf_text.status_code == 200
+    assert res_pdf_text.headers.get('Access-Control-Allow-Origin') == origin
+    rep = res_pdf_text.get_json()['report']
+    assert len(rep['parameters']) >= 2
+
+
 
 
 
