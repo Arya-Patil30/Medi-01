@@ -930,12 +930,13 @@ def test_assistant_spoken_romanized_and_all_basic_diseases(client):
         ('पेशाब में जलन हो रही है', 'hi', 'urinary_burning'),
         # 18. period_pain
         ('मासिक पाळीत पोट दुखतंय', 'mr', 'period_pain'),
+        ('I have periods what I do?', 'en', 'period_pain'),
         # 19. insomnia
         ('cant sleep at night insomnia', 'en', 'insomnia'),
-        ('झोप येत नाहीये', 'mr', 'insomnia'),
+        ('I feel sleepless and tired', 'en', 'insomnia'),
         # 20. minor_wound
         ('me atta sangital payala jakham zali aheky karave', 'mr', 'minor_wound'),
-        ('पायाला जखम झाली आहे', 'mr', 'minor_wound'),
+        ('I got a cut on my finger', 'en', 'minor_wound'),
     ]
     for query, lang, expected_id in cases:
         res = client.post('/api/assistant/chat', json={'message': query, 'language': lang})

@@ -34,7 +34,8 @@ HOME_REMEDIES_DB = [
     {
         'id': 'cough',
         'keywords': [
-            'cough', 'dry cough', 'wet cough', 'khansi', 'khokla', 'khokli', 'phlegm', 'chest congestion',
+            'cough', 'coughs', 'coughing', 'dry cough', 'wet cough', 'khansi', 'khokla', 'khokli',
+            'phlegm', 'chest congestion',
             'खांसी', 'खांसि', 'सूखी खांसी', 'बलगम', 'कफ', 'खोकला', 'खोकल्या', 'खोकल', 'खोखला', 'कोरडा खोकला', 'कफ साचणे'
         ],
         'specialist': 'Pulmonologist',
@@ -104,8 +105,8 @@ HOME_REMEDIES_DB = [
     {
         'id': 'cold_sore_throat',
         'keywords': [
-            'cold', 'common cold', 'runny nose', 'blocked nose', 'stuffy nose', 'sore throat',
-            'throat pain', 'sneezing', 'sardi', 'zukam', 'jukam', 'jukham', 'gala dard',
+            'cold', 'colds', 'common cold', 'runny nose', 'blocked nose', 'stuffy nose', 'sore throat',
+            'throat pain', 'throat', 'sneezing', 'sneezes', 'sardi', 'zukam', 'jukam', 'jukham', 'gala dard',
             'padse', 'padasa', 'ghasa', 'ghashat', 'khavkhav', 'shinka',
             'सर्दी', 'जुकाम', 'नाक बंद', 'गले में दर्द', 'गले में खराश', 'गले', 'गला',
             'सर्दी पडसे', 'पडसे', 'पडसं', 'घसा', 'घशात', 'घसा दुखणे', 'खवखव', 'नाक चोंदणे', 'शिंका'
@@ -174,7 +175,7 @@ HOME_REMEDIES_DB = [
     {
         'id': 'fever',
         'keywords': [
-            'fever', 'mild fever', 'high temperature', 'bukhar', 'bhukar', 'tap', 'taap', 'viral fever', 'chills',
+            'fever', 'fevers', 'feverish', 'mild fever', 'high temperature', 'bukhar', 'bhukar', 'tap', 'taap', 'viral fever', 'chills',
             'बुखार', 'हल्का बुखार', 'ताप', 'तापा', 'थंडी वाजून ताप'
         ],
         'specialist': 'General Physician',
@@ -241,7 +242,7 @@ HOME_REMEDIES_DB = [
     {
         'id': 'headache',
         'keywords': [
-            'headache', 'migraine', 'head pain', 'sir dard', 'sar dard', 'doke dukhi',
+            'headache', 'headaches', 'migraine', 'migraines', 'head pain', 'sir dard', 'sar dard', 'doke dukhi',
             'dok dukhat', 'doka dukhat', 'doke dukhat', 'dok dukht', 'kapal dukhat',
             'सिर दर्द', 'सिरदर्द', 'माइग्रेन', 'डोकेदुखी', 'डोके दुखणे', 'डोकं दुख', 'डोक दुख', 'डोके दुख', 'अर्धशिशी'
         ],
@@ -309,7 +310,7 @@ HOME_REMEDIES_DB = [
     {
         'id': 'acidity',
         'keywords': [
-            'acidity', 'gas', 'gases', 'bloating', 'heartburn', 'indigestion', 'acid reflux', 'sour burps',
+            'acidity', 'acid reflux', 'acid', 'gas', 'gases', 'gassy', 'bloating', 'bloated', 'heartburn', 'indigestion', 'burping', 'sour burps',
             'pitta', 'pitt', 'ambt dhekar', 'amvat', 'chhatit jaljal', 'seene mein jalan',
             'पित्त', 'पित्ता', 'एसिडिटी', 'गैस', 'गॅस', 'अपच', 'सीने में जलन', 'खट्टी डकार',
             'ऍसिडिटी', 'ॲसिडिटी', 'अ‍ॅसिडिटी', 'अॅसिडिटी', 'गॅसेस', 'पोट फुगणे', 'अपचन', 'छातीत जळजळ', 'आंबट ढेकर'
@@ -447,7 +448,8 @@ HOME_REMEDIES_DB = [
     {
         'id': 'stomach_pain',
         'keywords': [
-            'stomach pain', 'stomach ache', 'abdominal pain', 'belly pain', 'cramps', 'pet dard', 'pot dukhi',
+            'stomach pain', 'stomach ache', 'stomachache', 'stomach cramps', 'abdominal pain', 'belly pain', 'belly ache',
+            'cramps', 'pet dard', 'pot dukhi',
             'पेट दर्द', 'पेट में दर्द', 'मरोड़', 'पोटदुखी', 'पोटात दुखणे', 'पोट दुखणे'
         ],
         'specialist': 'Gastroenterologist',
@@ -514,7 +516,7 @@ HOME_REMEDIES_DB = [
     {
         'id': 'constipation',
         'keywords': [
-            'constipation', 'hard stool', 'kabz', 'kabj', 'baddhakoshtha', 'pot saaf', 'pet saaf',
+            'constipation', 'constipated', 'hard stool', 'hard stools', 'kabz', 'kabj', 'baddhakoshtha', 'pot saaf', 'pet saaf',
             'sandas hot nahi', 'shauch kadak',
             'कब्ज', 'पेट साफ नहीं', 'पोट साफ', 'बद्धकोष्ठता', 'शौचास कडक', 'संडास साफ'
         ],
@@ -582,7 +584,7 @@ HOME_REMEDIES_DB = [
     {
         'id': 'body_pain',
         'keywords': [
-            'body pain', 'body ache', 'back pain', 'knee pain', 'joint pain', 'sprain', 'muscle pain',
+            'body pain', 'body ache', 'bodyache', 'back pain', 'backache', 'knee pain', 'joint pain', 'sprain', 'sprained', 'muscle pain',
             'badan dard', 'kamar dard', 'गर्दन दर्द', 'कमर दर्द', 'बदन दर्द', 'जोड़ों का दर्द', 'मोच',
             'अंगदुखी', 'पाठदुखी', 'कंबरदुखी', 'गुडघेदुखी', 'सांधेदुखी', 'मुरगळ', 'लचक'
         ],
@@ -650,7 +652,8 @@ HOME_REMEDIES_DB = [
     {
         'id': 'skin_rash',
         'keywords': [
-            'skin rash', 'rash', 'itching', 'itchy skin', 'itchy', 'allergy', 'hives', 'minor burn', 'insect bite',
+            'skin rash', 'rash', 'rashes', 'itching', 'itchy skin', 'itchy', 'itch', 'allergy', 'allergies', 'allergic',
+            'hives', 'minor burn', 'skin burn', 'insect bite', 'insect bites',
             'khujli', 'khaj', 'khaaj', 'pural', 'chatka', 'chhatka', 'bhajle',
             'खुजली', 'दाने', 'एलर्जी', 'ऍलर्जी', 'ॲलर्जी', 'अ‍ॅलर्जी', 'त्वचा में जलन', 'जल गया',
             'खाज', 'पुरळ', 'चटका', 'भाजल', 'भाजलं', 'चावा'
@@ -853,7 +856,8 @@ HOME_REMEDIES_DB = [
     {
         'id': 'nausea_vomiting',
         'keywords': [
-            'nausea', 'vomiting', 'vomit', 'feeling sick', 'ulti', 'ultya', 'malmal', 'okaari',
+            'nausea', 'nauseous', 'vomiting', 'vomit', 'vomits', 'vomited', 'throwing up', 'throw up', 'puking', 'puke',
+            'feeling sick', 'ulti', 'ultya', 'malmal', 'okaari',
             'उल्टी', 'उलट्या', 'मळमळ', 'जी मिचलाना', 'जी मचलना', 'ओकारी'
         ],
         'specialist': 'Gastroenterologist',
@@ -920,7 +924,8 @@ HOME_REMEDIES_DB = [
     {
         'id': 'weakness_dizziness',
         'keywords': [
-            'weakness', 'fatigue', 'tiredness', 'dizzy', 'dizziness', 'vertigo', 'giddiness', 'low energy',
+            'weakness', 'weak', 'fatigue', 'tiredness', 'tired', 'exhausted', 'dizzy', 'dizziness', 'vertigo', 'giddiness',
+            'lightheaded', 'low energy',
             'kamjori', 'thakavat', 'chakkar', 'bhoval', 'ashaktapana', 'thakva',
             'कमजोरी', 'थकान', 'चक्कर', 'चक्कर आना', 'सुस्ती',
             'अशक्तपणा', 'थकवा', 'चक्कर येणे', 'भोवळ', 'दमल्यासारखे'
@@ -1056,7 +1061,8 @@ HOME_REMEDIES_DB = [
     {
         'id': 'mouth_ulcer',
         'keywords': [
-            'mouth ulcer', 'mouth ulcers', 'canker sore', 'ulcer in mouth',
+            'mouth ulcer', 'mouth ulcers', 'ulcer', 'ulcers', 'canker sore', 'canker sores', 'ulcer in mouth',
+            'mouth sore', 'mouth sores',
             'tond ale', 'tond alay', 'tond ala', 'tond yene', 'tondat',
             'muh ke chhale', 'chhale', 'मुंह के छाले', 'छाले',
             'तोंड आल', 'तोंड आले', 'तोंड येणे', 'तोंडात फोड', 'तोंडात', 'जिव्हेवर फोड'
@@ -1125,7 +1131,8 @@ HOME_REMEDIES_DB = [
     {
         'id': 'urinary_burning',
         'keywords': [
-            'urinary burning', 'burning urine', 'painful urination', 'uti', 'peshab mein jalan',
+            'urinary burning', 'burning urine', 'urine burning', 'burning urination', 'painful urination', 'uti',
+            'urinary infection', 'urine infection', 'peshab mein jalan',
             'laghvi', 'पेशाब में जलन', 'लघवीला जळजळ', 'लघवी जळजळ', 'लघवीला त्रास'
         ],
         'specialist': 'General Physician',
@@ -1192,8 +1199,9 @@ HOME_REMEDIES_DB = [
     {
         'id': 'period_pain',
         'keywords': [
-            'period pain', 'menstrual cramps', 'menstrual pain', 'period cramps', 'mahavari', 'pali dukh',
-            'पीरियड दर्द', 'मासिक धर्म', 'मासिक पाळी', 'पाळीतील पोटदुखी'
+            'period pain', 'periods', 'period', 'menstrual cramps', 'menstrual pain', 'menstrual',
+            'menstruation', 'menses', 'period cramps', 'mahavari', 'pali dukh',
+            'पीरियड दर्द', 'पीरियड्स', 'पीरियड', 'मासिक धर्म', 'मासिक पाळी', 'पाळीतील पोटदुखी', 'पाळी'
         ],
         'specialist': 'General Physician',
         'content': {
@@ -1259,7 +1267,8 @@ HOME_REMEDIES_DB = [
     {
         'id': 'insomnia',
         'keywords': [
-            'insomnia', 'cannot sleep', 'cant sleep', 'lack of sleep', 'sleeplessness', 'sleep problem',
+            'insomnia', 'sleepless', 'cannot sleep', 'cant sleep', "can't sleep", 'trouble sleeping', 'lack of sleep',
+            'sleeplessness', 'sleep problem',
             'nind nahi', 'neend nahi', 'zop yet nahi', 'jhop yet nahi', 'zop nahi', 'jhop nahi',
             'नींद नहीं', 'निद्रानाश', 'झोप येत नाही', 'झोपेची समस्या'
         ],
@@ -1327,7 +1336,8 @@ HOME_REMEDIES_DB = [
     {
         'id': 'minor_wound',
         'keywords': [
-            'minor cut', 'small cut', 'scrape', 'scratch', 'minor wound', 'wound', 'bruise', 'injury',
+            'minor cut', 'small cut', 'cut', 'cuts', 'scrape', 'scrapes', 'scratch', 'scratches',
+            'minor wound', 'wound', 'wounds', 'bruise', 'bruises', 'injury', 'injured',
             'jakham', 'jakhma', 'zakham', 'zakhma', 'jakhmi', 'zakhmi', 'kharchat', 'kharchatle',
             'khorach', 'kharonch', 'ghav', 'ghaav', 'mukamar', 'muka mar', 'chot', 'chaku lagla',
             'जखम', 'जख्म', 'घाव', 'खरचट', 'खरचटणे', 'मुकामार', 'हल्की चोट', 'खरोंच'
