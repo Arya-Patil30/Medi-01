@@ -11,7 +11,9 @@ _OCR_TEXT_CACHE = {}
 _OCR_CACHE_LOCK = threading.Lock()
 _MAX_OCR_CACHE_ENTRIES = 64
 
-# Check if pytesseract or rapidocr can run
+# Check if pytesseract or rapidocr can run (lazy load to keep worker RAM well within 512MB)
+os.environ.setdefault('OMP_NUM_THREADS', '1')
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 try:
     from rapidocr_onnxruntime import RapidOCR
     RAPID_OCR_AVAILABLE = True
@@ -23,12 +25,12 @@ try:
         if _rapid_ocr_engine is None:
             with _rapid_ocr_lock:
                 if _rapid_ocr_engine is None:
-                    # Skip angle classifier while keeping RapidOCR default detector/recognizer batching for best speed+accuracy
+                    # Skip angle classifier while keeping RapidOCR default detector/recognizer for best speed+memory balance
                     _rapid_ocr_engine = RapidOCR(use_cls=False)
         return _rapid_ocr_engine
 
     def prewarm_ocr_engine():
-        """Pre-warm ONNX models in background daemon thread to eliminate first-request latency"""
+        """Optional manual pre-warm; never run eagerly at import time on constrained containers."""
         def _warm():
             try:
                 get_rapid_ocr_engine()
@@ -36,8 +38,6 @@ try:
                 pass
         t = threading.Thread(target=_warm, daemon=True)
         t.start()
-
-    prewarm_ocr_engine()
 except Exception:
     RAPID_OCR_AVAILABLE = False
     def prewarm_ocr_engine():

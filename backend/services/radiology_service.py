@@ -578,10 +578,12 @@ def detect_radiograph_anatomy_v2(file_path: str) -> Dict[str, Any]:
         # Foot AP X-rays are typically narrower vertically (aspect >= 1.5) with two thin tibia/fibula shafts at top (top_avg ~ 2.0, top_w <= 0.22).
         # An inverted wide hand X-ray has bot_avg >= 3.8, bot_max >= 5, broad forearm/palm, and aspect < 1.45!
         if bot_avg >= 3.2 and bot_max >= 5 and bot_avg > mid_avg and bot_avg > top_avg:
-            if top_avg <= 2.45 and top_w <= 0.28 and aspect >= 1.5:
-                # True downward ankle/foot AP radiograph: 2 distal leg shafts at top, ankle plate in mid, 5 toes at bottom
+            if (top_avg <= 2.45 and top_w <= 0.28 and aspect >= 1.5) or (aspect >= 1.65 and top_avg <= 2.65 and top_w <= 0.42):
+                # True downward ankle/foot AP radiograph: distal leg shafts at top, ankle mortise/plate in mid, toes at bottom
                 if hotspot and 0.45 <= hotspot[1] <= 0.72 and mid_w >= 0.28:
                     return _make_result('ankle', 0.80, ['Distal tibia/fibula shafts entering mortise/ankle plate above forefoot'])
+                if top_w > 0.28 and aspect >= 2.0:
+                    return _make_result('ankle', 0.79, ['Distal tibia/fibula and ORIF ankle mortise above forefoot rays'])
                 return _make_result('foot', 0.82, ['Distal leg shafts tapering into fanned metatarsal/toe rays at bottom'])
             if bot_span >= 0.55 and aspect < 1.35 and bot_max >= 5:
                 return _make_result('hand', 0.66, ['Broad wide-splayed multi-digit rays matching hand geometry'])

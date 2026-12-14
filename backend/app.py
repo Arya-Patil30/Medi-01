@@ -101,7 +101,9 @@ def create_app(config_class=Config):
         return jsonify({
             'status': 'healthy',
             'platform': 'Medikiosk Smart Healthcare Access & 3D Anatomy Platform',
-            'version': '1.0.0'
+            'version': '1.0.0',
+            'build': '2026-12-14-v3',
+            'anatomical_validator': True,
         }), 200
 
     # Ensure upload directory exists

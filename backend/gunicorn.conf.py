@@ -12,8 +12,10 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 bind = f"0.0.0.0:{os.environ.get('PORT', '5000')}"
-workers = int(os.environ.get('WEB_CONCURRENCY', '2'))
-worker_class = 'sync'
+# Keep single multi-threaded worker by default so ONNX/OCR fits comfortably in 512MB Render containers
+workers = int(os.environ.get('WEB_CONCURRENCY', '1'))
+worker_class = 'gthread'
+threads = int(os.environ.get('GUNICORN_THREADS', '4'))
 timeout = 120
 keepalive = 5
 
