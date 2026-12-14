@@ -406,6 +406,31 @@ function createKidneyGeometry() {
   });
 }
 
+// Reusable pulsing beacon for highlighting active pathology on internal organs
+function OrganPathologyBeacon({ position = [0, 0, 0.15], color = '#ef4444' }) {
+  const ringRef = useRef();
+  useFrame((state) => {
+    if (ringRef.current) {
+      const pulse = 1 + Math.sin(state.clock.elapsedTime * 5.0) * 0.16;
+      ringRef.current.scale.set(pulse, pulse, pulse);
+    }
+  });
+
+  return (
+    <group position={position}>
+      <pointLight distance={1.1} intensity={1.7} color={color} />
+      <mesh ref={ringRef}>
+        <torusGeometry args={[0.11, 0.015, 12, 28]} />
+        <meshBasicMaterial color="#fbbf24" />
+      </mesh>
+      <mesh>
+        <sphereGeometry args={[0.045, 14, 14]} />
+        <meshBasicMaterial color={color} />
+      </mesh>
+    </group>
+  );
+}
+
 // ==============================================================================
 // 1. PROCEDURAL 3D MESHES: BRAIN & NEUROLOGY (CONVOLUTED GYRI & CEREBELLUM)
 // ==============================================================================
@@ -629,7 +654,7 @@ function HeartMesh({ isSelected, isHovered, onSelect, onHover, showPathology, la
 // ==============================================================================
 // 3. PROCEDURAL 3D MESHES: RESPIRATORY LUNGS (SEGMENTED LOBES + BRONCHIAL TREE)
 // ==============================================================================
-function LungsMesh({ isSelected, isHovered, onSelect, onHover, showPathology, language }) {
+function LungsMesh({ isSelected, isHovered, onSelect, onHover, showPathology, dimmed = false }) {
   const lungsRef = useRef();
   const tissueBump = React.useMemo(() => getTissueBumpTexture(), []);
 
@@ -643,6 +668,8 @@ function LungsMesh({ isSelected, isHovered, onSelect, onHover, showPathology, la
   const lungColor = showPathology ? '#0284c7' : isSelected ? '#0ea5e9' : isHovered ? '#38bdf8' : '#f4a29e';
   const lungEmissive = showPathology ? '#0369a1' : isSelected ? '#0284c7' : isHovered ? '#38bdf8' : '#7f1d1d';
   const lungEmissiveInt = showPathology ? 0.65 : isSelected ? 0.5 : isHovered ? 0.35 : 0.10;
+  const lungOpacity = dimmed ? 0.16 : 0.86;
+  const airwayOpacity = dimmed ? 0.16 : 1.0;
 
   return (
     <group
@@ -662,19 +689,19 @@ function LungsMesh({ isSelected, isHovered, onSelect, onHover, showPathology, la
       <group position={[0, 0.52, 0.02]}>
         <mesh scale={[0.042, 0.44, 0.042]}>
           <cylinderGeometry args={[1, 1, 1, 16]} />
-          <meshPhysicalMaterial color="#cbd5e1" roughness={0.38} clearcoat={0.2} />
+          <meshPhysicalMaterial color="#cbd5e1" roughness={0.38} clearcoat={0.2} transparent opacity={airwayOpacity} depthWrite={!dimmed} />
         </mesh>
         {[-0.16, -0.10, -0.04, 0.02, 0.08, 0.14].map((ry, ri) => (
           <mesh key={`tring_${ri}`} position={[0, ry, 0]} rotation={[Math.PI / 2, 0, 0]}>
             <torusGeometry args={[0.044, 0.008, 8, 16]} />
-            <meshStandardMaterial color="#e2e8f0" roughness={0.35} />
+            <meshStandardMaterial color="#e2e8f0" roughness={0.35} transparent opacity={airwayOpacity} depthWrite={!dimmed} />
           </mesh>
         ))}
         {/* Bifurcating Primary Mainstem Bronchi */}
         {[-1, 1].map((side, bi) => (
           <mesh key={`bron_${bi}`} position={[side * 0.12, -0.26, 0]} rotation={[0, 0, side * 0.85]} scale={[0.028, 0.24, 0.028]}>
             <cylinderGeometry args={[1, 0.85, 1, 12]} />
-            <meshStandardMaterial color="#cbd5e1" roughness={0.38} />
+            <meshStandardMaterial color="#cbd5e1" roughness={0.38} transparent opacity={airwayOpacity} depthWrite={!dimmed} />
           </mesh>
         ))}
       </group>
@@ -683,33 +710,28 @@ function LungsMesh({ isSelected, isHovered, onSelect, onHover, showPathology, la
       <group position={[0.35, 0, 0]}>
         <mesh position={[-0.02, 0.15, 0]} scale={[0.20, 0.23, 0.22]} rotation={[0, 0, 0.18]}>
           <sphereGeometry args={[1, 24, 24]} />
-          <meshPhysicalMaterial color={lungColor} roughness={0.36} clearcoat={0.32} bumpMap={tissueBump} bumpScale={0.015} transparent opacity={0.84} emissive={lungEmissive} emissiveIntensity={lungEmissiveInt} />
+          <meshPhysicalMaterial color={lungColor} roughness={0.36} clearcoat={0.32} bumpMap={tissueBump} bumpScale={0.015} transparent opacity={lungOpacity} depthWrite={!dimmed} emissive={lungEmissive} emissiveIntensity={lungEmissiveInt} />
         </mesh>
         <mesh position={[0.02, -0.04, 0.02]} scale={[0.24, 0.21, 0.25]}>
           <sphereGeometry args={[1, 24, 24]} />
-          <meshPhysicalMaterial color={lungColor} roughness={0.36} clearcoat={0.32} bumpMap={tissueBump} bumpScale={0.015} transparent opacity={0.84} emissive={lungEmissive} emissiveIntensity={lungEmissiveInt} />
+          <meshPhysicalMaterial color={lungColor} roughness={0.36} clearcoat={0.32} bumpMap={tissueBump} bumpScale={0.015} transparent opacity={lungOpacity} depthWrite={!dimmed} emissive={lungEmissive} emissiveIntensity={lungEmissiveInt} />
         </mesh>
         <mesh position={[0.03, -0.22, -0.01]} scale={[0.25, 0.18, 0.26]} rotation={[0.08, 0, -0.08]}>
           <sphereGeometry args={[1, 24, 24]} />
-          <meshPhysicalMaterial color={lungColor} roughness={0.36} clearcoat={0.32} bumpMap={tissueBump} bumpScale={0.015} transparent opacity={0.86} emissive={lungEmissive} emissiveIntensity={lungEmissiveInt} />
+          <meshPhysicalMaterial color={lungColor} roughness={0.36} clearcoat={0.32} bumpMap={tissueBump} bumpScale={0.015} transparent opacity={lungOpacity} depthWrite={!dimmed} emissive={lungEmissive} emissiveIntensity={lungEmissiveInt} />
         </mesh>
-        {showPathology && (
-          <mesh position={[0.05, -0.24, 0.12]} scale={[0.14, 0.14, 0.12]}>
-            <sphereGeometry args={[1, 16, 16]} />
-            <meshStandardMaterial color="#fbbf24" roughness={0.2} emissive="#d97706" emissiveIntensity={0.85} />
-          </mesh>
-        )}
+        {showPathology && <OrganPathologyBeacon position={[0.05, -0.20, 0.18]} color="#f59e0b" />}
       </group>
 
       {/* Left Lung (Superior & Inferior Lobes with Cardiac Notch) */}
       <group position={[-0.33, 0, 0]}>
         <mesh position={[0.02, 0.14, 0]} scale={[0.19, 0.23, 0.21]} rotation={[0, 0, -0.18]}>
           <sphereGeometry args={[1, 24, 24]} />
-          <meshPhysicalMaterial color={lungColor} roughness={0.36} clearcoat={0.32} bumpMap={tissueBump} bumpScale={0.015} transparent opacity={0.84} emissive={lungEmissive} emissiveIntensity={lungEmissiveInt} />
+          <meshPhysicalMaterial color={lungColor} roughness={0.36} clearcoat={0.32} bumpMap={tissueBump} bumpScale={0.015} transparent opacity={lungOpacity} depthWrite={!dimmed} emissive={lungEmissive} emissiveIntensity={lungEmissiveInt} />
         </mesh>
         <mesh position={[-0.03, -0.15, 0]} scale={[0.23, 0.25, 0.24]} rotation={[0.08, 0, 0.08]}>
           <sphereGeometry args={[1, 24, 24]} />
-          <meshPhysicalMaterial color={lungColor} roughness={0.36} clearcoat={0.32} bumpMap={tissueBump} bumpScale={0.015} transparent opacity={0.86} emissive={lungEmissive} emissiveIntensity={lungEmissiveInt} />
+          <meshPhysicalMaterial color={lungColor} roughness={0.36} clearcoat={0.32} bumpMap={tissueBump} bumpScale={0.015} transparent opacity={lungOpacity} depthWrite={!dimmed} emissive={lungEmissive} emissiveIntensity={lungEmissiveInt} />
         </mesh>
       </group>
     </group>
@@ -719,11 +741,12 @@ function LungsMesh({ isSelected, isHovered, onSelect, onHover, showPathology, la
 // ==============================================================================
 // 4. PROCEDURAL 3D MESHES: HEPATIC LIVER & GALLBLADDER
 // ==============================================================================
-function LiverMesh({ isSelected, isHovered, onSelect, onHover, showPathology, language }) {
+function LiverMesh({ isSelected, isHovered, onSelect, onHover, showPathology, dimmed = false }) {
   const tissueBump = React.useMemo(() => getTissueBumpTexture(), []);
   const liverColor = showPathology ? '#d97706' : isSelected ? '#b45309' : isHovered ? '#d97706' : '#883c1c';
   const liverEmissive = showPathology ? '#b45309' : isSelected ? '#b45309' : isHovered ? '#f59e0b' : '#451a03';
   const liverInt = showPathology ? 0.65 : isSelected ? 0.55 : isHovered ? 0.35 : 0.12;
+  const organOpacity = dimmed ? 0.16 : 0.96;
 
   return (
     <group
@@ -741,27 +764,28 @@ function LiverMesh({ isSelected, isHovered, onSelect, onHover, showPathology, la
       {/* Large Right Hepatic Lobe */}
       <mesh position={[0.10, 0.02, 0]} scale={[0.28, 0.22, 0.23]} rotation={[0.1, -0.18, -0.22]}>
         <sphereGeometry args={[1, 28, 24]} />
-        <meshPhysicalMaterial color={liverColor} roughness={0.28} clearcoat={0.48} clearcoatRoughness={0.22} bumpMap={tissueBump} bumpScale={0.01} emissive={liverEmissive} emissiveIntensity={liverInt} />
+        <meshPhysicalMaterial color={liverColor} roughness={0.28} clearcoat={0.48} clearcoatRoughness={0.22} bumpMap={tissueBump} bumpScale={0.01} emissive={liverEmissive} emissiveIntensity={liverInt} transparent opacity={organOpacity} depthWrite={!dimmed} />
       </mesh>
       {/* Tapered Left Hepatic Lobe */}
       <mesh position={[-0.14, 0.08, 0.04]} scale={[0.20, 0.13, 0.16]} rotation={[0.05, 0.2, 0.25]}>
         <sphereGeometry args={[1, 24, 20]} />
-        <meshPhysicalMaterial color={liverColor} roughness={0.28} clearcoat={0.48} clearcoatRoughness={0.22} bumpMap={tissueBump} bumpScale={0.01} emissive={liverEmissive} emissiveIntensity={liverInt} />
+        <meshPhysicalMaterial color={liverColor} roughness={0.28} clearcoat={0.48} clearcoatRoughness={0.22} bumpMap={tissueBump} bumpScale={0.01} emissive={liverEmissive} emissiveIntensity={liverInt} transparent opacity={organOpacity} depthWrite={!dimmed} />
       </mesh>
       {/* Falciform Ligament Division */}
       <mesh position={[-0.02, 0.05, 0.16]} scale={[0.015, 0.15, 0.06]} rotation={[0.1, 0, -0.15]}>
         <capsuleGeometry args={[0.7, 0.9, 4, 8]} />
-        <meshStandardMaterial color="#fef3c7" roughness={0.5} />
+        <meshStandardMaterial color="#fef3c7" roughness={0.5} transparent opacity={organOpacity} depthWrite={!dimmed} />
       </mesh>
       {/* Gallbladder & Cystic Bile Duct */}
       <mesh position={[0.03, -0.14, 0.11]} scale={[0.058, 0.105, 0.058]} rotation={[0.25, 0, -0.25]}>
         <capsuleGeometry args={[0.8, 0.9, 8, 16]} />
-        <meshPhysicalMaterial color={showPathology ? '#65a30d' : '#4d7c0f'} roughness={0.26} clearcoat={0.5} />
+        <meshPhysicalMaterial color={showPathology ? '#65a30d' : '#4d7c0f'} roughness={0.26} clearcoat={0.5} transparent opacity={organOpacity} depthWrite={!dimmed} />
       </mesh>
       <mesh position={[-0.01, -0.07, 0.08]} rotation={[0, 0, 0.4]} scale={[0.012, 0.09, 0.012]}>
         <cylinderGeometry args={[1, 1, 1, 8]} />
-        <meshStandardMaterial color="#84cc16" roughness={0.35} />
+        <meshStandardMaterial color="#84cc16" roughness={0.35} transparent opacity={organOpacity} depthWrite={!dimmed} />
       </mesh>
+      {showPathology && <OrganPathologyBeacon position={[0.08, 0.02, 0.25]} color="#f59e0b" />}
     </group>
   );
 }
@@ -769,7 +793,7 @@ function LiverMesh({ isSelected, isHovered, onSelect, onHover, showPathology, la
 // ==============================================================================
 // 5. PROCEDURAL 3D MESHES: J-SHAPED GASTRIC STOMACH & DUODENAL LOOP
 // ==============================================================================
-function StomachMesh({ isSelected, isHovered, onSelect, onHover, showPathology, language }) {
+function StomachMesh({ isSelected, isHovered, onSelect, onHover, showPathology, dimmed = false }) {
   const tissueBump = React.useMemo(() => getTissueBumpTexture(), []);
   const stomachCurve = React.useMemo(() => new THREE.CatmullRomCurve3([
     new THREE.Vector3(0.05, 0.25, -0.02),
@@ -782,6 +806,7 @@ function StomachMesh({ isSelected, isHovered, onSelect, onHover, showPathology, 
   const stomachColor = showPathology ? '#059669' : isSelected ? '#10b981' : isHovered ? '#34d399' : '#e07a5f';
   const stomachEmissive = showPathology ? '#047857' : isSelected ? '#059669' : isHovered ? '#6ee7b7' : '#7c2d12';
   const stomachInt = showPathology ? 0.6 : isSelected ? 0.5 : isHovered ? 0.35 : 0.10;
+  const organOpacity = dimmed ? 0.16 : 0.96;
 
   return (
     <group
@@ -799,17 +824,18 @@ function StomachMesh({ isSelected, isHovered, onSelect, onHover, showPathology, 
       {/* J-Shaped Muscular Stomach Tube + Fundus */}
       <mesh>
         <tubeGeometry args={[stomachCurve, 26, 0.115, 16, false]} />
-        <meshPhysicalMaterial color={stomachColor} roughness={0.32} clearcoat={0.38} bumpMap={tissueBump} bumpScale={0.016} emissive={stomachEmissive} emissiveIntensity={stomachInt} />
+        <meshPhysicalMaterial color={stomachColor} roughness={0.32} clearcoat={0.38} bumpMap={tissueBump} bumpScale={0.016} emissive={stomachEmissive} emissiveIntensity={stomachInt} transparent opacity={organOpacity} depthWrite={!dimmed} />
       </mesh>
       <mesh position={[-0.08, 0.16, 0.02]} scale={[0.14, 0.14, 0.13]}>
         <sphereGeometry args={[1, 20, 20]} />
-        <meshPhysicalMaterial color={stomachColor} roughness={0.32} clearcoat={0.38} bumpMap={tissueBump} bumpScale={0.016} emissive={stomachEmissive} emissiveIntensity={stomachInt} />
+        <meshPhysicalMaterial color={stomachColor} roughness={0.32} clearcoat={0.38} bumpMap={tissueBump} bumpScale={0.016} emissive={stomachEmissive} emissiveIntensity={stomachInt} transparent opacity={organOpacity} depthWrite={!dimmed} />
       </mesh>
       {/* Esophageal Cardia Inlet */}
       <mesh position={[0.05, 0.34, -0.02]} scale={[0.036, 0.18, 0.036]}>
         <cylinderGeometry args={[1, 1, 1, 12]} />
-        <meshPhysicalMaterial color={stomachColor} roughness={0.36} clearcoat={0.3} />
+        <meshPhysicalMaterial color={stomachColor} roughness={0.36} clearcoat={0.3} transparent opacity={organOpacity} depthWrite={!dimmed} />
       </mesh>
+      {showPathology && <OrganPathologyBeacon position={[-0.04, 0.04, 0.18]} color="#10b981" />}
     </group>
   );
 }
@@ -817,11 +843,12 @@ function StomachMesh({ isSelected, isHovered, onSelect, onHover, showPathology, 
 // ==============================================================================
 // 6. PROCEDURAL 3D MESHES: PANCREAS (ACINAR LOBULES & DUCT)
 // ==============================================================================
-function PancreasMesh({ isSelected, isHovered, onSelect, onHover, showPathology, language }) {
+function PancreasMesh({ isSelected, isHovered, onSelect, onHover, showPathology, dimmed = false }) {
   const tissueBump = React.useMemo(() => getTissueBumpTexture(), []);
   const pColor = showPathology ? '#f59e0b' : isSelected ? '#fbbf24' : isHovered ? '#fde68a' : '#eab308';
   const pEmissive = showPathology ? '#d97706' : isSelected ? '#b45309' : isHovered ? '#fbbf24' : '#78350f';
-  const pInt = showPathology ? 0.65 : isSelected ? 0.55 : isHovered ? 0.3 : 0.10;
+  const pInt = showPathology ? 0.85 : isSelected ? 0.55 : isHovered ? 0.3 : 0.10;
+  const organOpacity = dimmed ? 0.16 : 0.98;
 
   return (
     <group
@@ -845,13 +872,14 @@ function PancreasMesh({ isSelected, isHovered, onSelect, onHover, showPathology,
       ].map((lob, li) => (
         <mesh key={`plob_${li}`} position={lob.pos} scale={lob.scale}>
           <sphereGeometry args={[1, 18, 18]} />
-          <meshPhysicalMaterial color={pColor} roughness={0.38} clearcoat={0.28} bumpMap={tissueBump} bumpScale={0.022} emissive={pEmissive} emissiveIntensity={pInt} />
+          <meshPhysicalMaterial color={pColor} roughness={0.38} clearcoat={0.28} bumpMap={tissueBump} bumpScale={0.022} emissive={pEmissive} emissiveIntensity={pInt} transparent opacity={organOpacity} depthWrite={!dimmed} />
         </mesh>
       ))}
       <mesh position={[0, 0, 0.055]} scale={[0.28, 0.012, 0.012]} rotation={[0, 0, -0.18]}>
         <cylinderGeometry args={[1, 1, 1, 8]} />
-        <meshStandardMaterial color="#fef9c3" opacity={0.82} transparent />
+        <meshStandardMaterial color="#fef9c3" opacity={dimmed ? 0.14 : 0.85} transparent depthWrite={!dimmed} />
       </mesh>
+      {showPathology && <OrganPathologyBeacon position={[0.05, -0.01, 0.13]} color="#f59e0b" />}
     </group>
   );
 }
@@ -859,12 +887,13 @@ function PancreasMesh({ isSelected, isHovered, onSelect, onHover, showPathology,
 // ==============================================================================
 // 7. PROCEDURAL 3D MESHES: RENIFORM KIDNEYS, ADRENAL GLANDS & URETERS
 // ==============================================================================
-function KidneysMesh({ isSelected, isHovered, onSelect, onHover, showPathology, language }) {
+function KidneysMesh({ isSelected, isHovered, onSelect, onHover, showPathology, dimmed = false }) {
   const kidneyGeo = React.useMemo(() => createKidneyGeometry(), []);
   const tissueBump = React.useMemo(() => getTissueBumpTexture(), []);
   const kColor = showPathology ? '#9333ea' : isSelected ? '#a855f7' : isHovered ? '#c084fc' : '#7e22ce';
   const kEmissive = showPathology ? '#7e22ce' : isSelected ? '#7e22ce' : isHovered ? '#e9d5ff' : '#4c1d95';
-  const kInt = showPathology ? 0.65 : isSelected ? 0.55 : isHovered ? 0.35 : 0.12;
+  const kInt = showPathology ? 0.75 : isSelected ? 0.55 : isHovered ? 0.35 : 0.12;
+  const organOpacity = dimmed ? 0.16 : 0.98;
 
   return (
     <group
@@ -882,22 +911,22 @@ function KidneysMesh({ isSelected, isHovered, onSelect, onHover, showPathology, 
       {/* Left Kidney (Bean Extrusion) + Adrenal Gland */}
       <group position={[-0.28, 0.02, -0.02]} rotation={[0, 0.22, 0.12]}>
         <mesh geometry={kidneyGeo} position={[0, 0, -0.038]} scale={[-1, 1, 1]}>
-          <meshPhysicalMaterial color={kColor} roughness={0.28} clearcoat={0.45} bumpMap={tissueBump} bumpScale={0.012} emissive={kEmissive} emissiveIntensity={kInt} />
+          <meshPhysicalMaterial color={kColor} roughness={0.28} clearcoat={0.45} bumpMap={tissueBump} bumpScale={0.012} emissive={kEmissive} emissiveIntensity={kInt} transparent opacity={organOpacity} depthWrite={!dimmed} />
         </mesh>
         <mesh position={[0.02, 0.21, 0]} scale={[0.06, 0.04, 0.05]}>
           <coneGeometry args={[1, 1.3, 6]} />
-          <meshStandardMaterial color="#f59e0b" roughness={0.4} />
+          <meshStandardMaterial color="#f59e0b" roughness={0.4} transparent opacity={organOpacity} depthWrite={!dimmed} />
         </mesh>
       </group>
 
       {/* Right Kidney (Slightly lower below liver) + Adrenal Gland */}
       <group position={[0.28, -0.04, -0.02]} rotation={[0, -0.22, -0.12]}>
         <mesh geometry={kidneyGeo} position={[0, 0, -0.038]}>
-          <meshPhysicalMaterial color={kColor} roughness={0.28} clearcoat={0.45} bumpMap={tissueBump} bumpScale={0.012} emissive={kEmissive} emissiveIntensity={kInt} />
+          <meshPhysicalMaterial color={kColor} roughness={0.28} clearcoat={0.45} bumpMap={tissueBump} bumpScale={0.012} emissive={kEmissive} emissiveIntensity={kInt} transparent opacity={organOpacity} depthWrite={!dimmed} />
         </mesh>
         <mesh position={[-0.02, 0.21, 0]} scale={[0.06, 0.04, 0.05]}>
           <coneGeometry args={[1, 1.3, 6]} />
-          <meshStandardMaterial color="#f59e0b" roughness={0.4} />
+          <meshStandardMaterial color="#f59e0b" roughness={0.4} transparent opacity={organOpacity} depthWrite={!dimmed} />
         </mesh>
       </group>
 
@@ -905,9 +934,10 @@ function KidneysMesh({ isSelected, isHovered, onSelect, onHover, showPathology, 
       {[-0.22, 0.22].map((x, i) => (
         <mesh key={i} position={[x, -0.30, 0.03]} rotation={[0, 0, x > 0 ? 0.15 : -0.15]} scale={[0.016, 0.54, 0.016]}>
           <cylinderGeometry args={[1, 0.85, 1, 12]} />
-          <meshPhysicalMaterial color="#cbd5e1" roughness={0.35} clearcoat={0.25} />
+          <meshPhysicalMaterial color="#cbd5e1" roughness={0.35} clearcoat={0.25} transparent opacity={organOpacity} depthWrite={!dimmed} />
         </mesh>
       ))}
+      {showPathology && <OrganPathologyBeacon position={[0.26, 0.0, -0.10]} color="#a855f7" />}
     </group>
   );
 }
@@ -915,7 +945,7 @@ function KidneysMesh({ isSelected, isHovered, onSelect, onHover, showPathology, 
 // ==============================================================================
 // 8. PROCEDURAL 3D MESHES: COLON HAUSTRA & COILED SMALL INTESTINE
 // ==============================================================================
-function IntestinesMesh({ isSelected, isHovered, onSelect, onHover, showPathology, language }) {
+function IntestinesMesh({ isSelected, isHovered, onSelect, onHover, showPathology, dimmed = false }) {
   const tissueBump = React.useMemo(() => getTissueBumpTexture(), []);
   const smallIntestineCurve = React.useMemo(() => new THREE.CatmullRomCurve3([
     new THREE.Vector3(-0.14, 0.08, 0.02),
@@ -941,6 +971,7 @@ function IntestinesMesh({ isSelected, isHovered, onSelect, onHover, showPatholog
   const gutColor = showPathology ? '#ea580c' : isSelected ? '#f97316' : isHovered ? '#fdba74' : '#f4a261';
   const gutEmissive = showPathology ? '#c2410c' : isSelected ? '#ea580c' : '#7c2d12';
   const gutInt = showPathology ? 0.65 : isSelected ? 0.45 : 0.10;
+  const organOpacity = dimmed ? 0.16 : 0.96;
 
   return (
     <group
@@ -958,12 +989,12 @@ function IntestinesMesh({ isSelected, isHovered, onSelect, onHover, showPatholog
       {/* Coiled Jejunum & Ileum Small Bowel */}
       <mesh>
         <tubeGeometry args={[smallIntestineCurve, 48, 0.046, 12, false]} />
-        <meshPhysicalMaterial color={gutColor} roughness={0.34} clearcoat={0.35} bumpMap={tissueBump} bumpScale={0.014} emissive={gutEmissive} emissiveIntensity={gutInt} />
+        <meshPhysicalMaterial color={gutColor} roughness={0.34} clearcoat={0.35} bumpMap={tissueBump} bumpScale={0.014} emissive={gutEmissive} emissiveIntensity={gutInt} transparent opacity={organOpacity} depthWrite={!dimmed} />
       </mesh>
       {/* Large Colon Frame (Ascending, Transverse, Descending, Sigmoid) */}
       <mesh>
         <tubeGeometry args={[colonCurve, 44, 0.068, 14, false]} />
-        <meshPhysicalMaterial color="#ea580c" roughness={0.32} clearcoat={0.36} bumpMap={tissueBump} bumpScale={0.018} emissive={gutEmissive} emissiveIntensity={gutInt * 0.8} />
+        <meshPhysicalMaterial color="#ea580c" roughness={0.32} clearcoat={0.36} bumpMap={tissueBump} bumpScale={0.018} emissive={gutEmissive} emissiveIntensity={gutInt * 0.8} transparent opacity={organOpacity} depthWrite={!dimmed} />
       </mesh>
       {/* Vermiform Appendix (Right Lower Quadrant) */}
       <mesh position={[0.31, -0.34, 0.05]} scale={[0.022, 0.09, 0.022]} rotation={[0.3, 0, 0.4]}>
@@ -973,8 +1004,12 @@ function IntestinesMesh({ isSelected, isHovered, onSelect, onHover, showPatholog
           emissive={showPathology ? '#dc2626' : '#000000'}
           emissiveIntensity={showPathology ? 0.9 : 0}
           clearcoat={0.35}
+          transparent
+          opacity={organOpacity}
+          depthWrite={!dimmed}
         />
       </mesh>
+      {showPathology && <OrganPathologyBeacon position={[0.28, -0.28, 0.12]} color="#ef4444" />}
     </group>
   );
 }
@@ -2449,7 +2484,7 @@ export default function Anatomy3DCanvas({
                 onSelect={onSelectOrgan}
                 onHover={setHoveredOrgan}
                 showPathology={showPathology && effectiveOrgan === 'lungs' && hasActiveProblem}
-                language={language}
+                dimmed={Boolean(effectiveOrgan && effectiveOrgan !== 'bones' && effectiveOrgan !== 'lungs')}
               />
               <LiverMesh
                 isSelected={effectiveOrgan === 'liver'}
@@ -2457,7 +2492,7 @@ export default function Anatomy3DCanvas({
                 onSelect={onSelectOrgan}
                 onHover={setHoveredOrgan}
                 showPathology={showPathology && effectiveOrgan === 'liver' && hasActiveProblem}
-                language={language}
+                dimmed={Boolean(effectiveOrgan && effectiveOrgan !== 'bones' && effectiveOrgan !== 'liver')}
               />
               <StomachMesh
                 isSelected={effectiveOrgan === 'stomach'}
@@ -2465,7 +2500,7 @@ export default function Anatomy3DCanvas({
                 onSelect={onSelectOrgan}
                 onHover={setHoveredOrgan}
                 showPathology={showPathology && effectiveOrgan === 'stomach' && hasActiveProblem}
-                language={language}
+                dimmed={Boolean(effectiveOrgan && effectiveOrgan !== 'bones' && effectiveOrgan !== 'stomach')}
               />
               <PancreasMesh
                 isSelected={effectiveOrgan === 'pancreas'}
@@ -2473,7 +2508,7 @@ export default function Anatomy3DCanvas({
                 onSelect={onSelectOrgan}
                 onHover={setHoveredOrgan}
                 showPathology={showPathology && effectiveOrgan === 'pancreas' && hasActiveProblem}
-                language={language}
+                dimmed={Boolean(effectiveOrgan && effectiveOrgan !== 'bones' && effectiveOrgan !== 'pancreas')}
               />
               <KidneysMesh
                 isSelected={effectiveOrgan === 'kidneys'}
@@ -2481,7 +2516,7 @@ export default function Anatomy3DCanvas({
                 onSelect={onSelectOrgan}
                 onHover={setHoveredOrgan}
                 showPathology={showPathology && effectiveOrgan === 'kidneys' && hasActiveProblem}
-                language={language}
+                dimmed={Boolean(effectiveOrgan && effectiveOrgan !== 'bones' && effectiveOrgan !== 'kidneys')}
               />
               <IntestinesMesh
                 isSelected={effectiveOrgan === 'intestines'}
@@ -2489,7 +2524,7 @@ export default function Anatomy3DCanvas({
                 onSelect={onSelectOrgan}
                 onHover={setHoveredOrgan}
                 showPathology={showPathology && effectiveOrgan === 'intestines' && hasActiveProblem}
-                language={language}
+                dimmed={Boolean(effectiveOrgan && effectiveOrgan !== 'bones' && effectiveOrgan !== 'intestines')}
               />
             </>
           )}
@@ -2681,7 +2716,7 @@ export default function Anatomy3DCanvas({
 
       {/* Pathology Report Overlay Card (when report finding is active) */}
       {pathologyData && (
-        <div className="absolute top-28 right-4 w-84 max-w-[calc(100%-2rem)] max-h-[395px] overflow-y-auto bg-slate-900/95 backdrop-blur-md p-4 rounded-2xl border-2 border-amber-500/80 shadow-2xl z-20 text-white animate-fade-in">
+        <div className="absolute top-24 right-4 w-84 max-w-[calc(100%-2rem)] max-h-[320px] overflow-y-auto bg-slate-900/95 backdrop-blur-md p-4 rounded-2xl border-2 border-amber-500/80 shadow-2xl z-20 text-white animate-fade-in">
           <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-2.5">
             <div className="flex items-center gap-2">
               <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400">
