@@ -8,6 +8,7 @@ and specialist matching for the Sangli-Tasgaon-Budhgaon region.
 import os
 import re
 import json
+import uuid
 import logging
 from typing import Dict, Any, List, Tuple, Optional
 from datetime import datetime
@@ -23,6 +24,7 @@ MODALITY_ALIASES = {
     'ct': 'ct_scan', 'ct_scan': 'ct_scan', 'ct scan': 'ct_scan', 'cect': 'ct_scan', 'ncct': 'ct_scan',
     'ultrasound': 'ultrasound', 'usg': 'ultrasound', 'sonography': 'ultrasound', 'sonogram': 'ultrasound',
     'ecg': 'ecg', 'ekg': 'ecg', 'electrocardiogram': 'ecg',
+    'urine': 'urine_test', 'urine_test': 'urine_test', 'urinalysis': 'urine_test',
     'blood': 'blood_test', 'blood_test': 'blood_test', 'lab': 'blood_test', 'pathology': 'blood_test', 'cbc': 'blood_test',
 }
 
@@ -61,6 +63,11 @@ MODALITY_PATTERNS = {
         r'\bst elevation\b', r'\bst depression\b', r'\bt wave\b', r'\bqrs complex\b',
         r'\bpr interval\b', r'\bbundle branch\b', r'\blbbb\b', r'\brbbb\b', r'\btachycardia\b',
         r'\bbradycardia\b', r'\barrhythmia\b', r'\bmyocardial infarction\b', r'\bischemia\b'
+    ],
+    'urine_test': [
+        r'\burine routine\b', r'\burinalysis\b', r'\burine microscopy\b', r'\burine examination\b',
+        r'\bpus cells\b', r'\bspecific gravity\b', r'\burine ph\b', r'\balbuminuria\b',
+        r'\bketone bodies\b', r'\burobilinogen\b', r'\bepithelial cells\b'
     ],
     'blood_test': [
         r'\bhemoglobin\b', r'\bhb\b', r'\brbc\b', r'\bwbc\b', r'\bplatelets\b',
@@ -332,6 +339,8 @@ def detect_report_modality(text: str, filename: str = "", is_radiograph: bool = 
         scores['ultrasound'] += 5
     if _has_fname_kw(['ecg', 'ekg', 'cardiogram', 'electrocardiogram']):
         scores['ecg'] += 5
+    if _has_fname_kw(['urine', 'urinalysis']):
+        scores['urine_test'] += 5
     if _has_fname_kw(['blood', 'cbc', 'lab', 'lft', 'kft', 'lipid', 'sugar', 'glucose', 'creatinine', 'calcium', 'pathology', 'biochemistry', 'haematology', 'profile', 'blood test']):
         scores['blood_test'] += 5
 
@@ -356,26 +365,118 @@ def analyze_xray(
     filename: str = "",
     bone_part_hint: Optional[str] = None,
     is_radiograph: bool = False,
-    visual_bone_part: Optional[str] = None
+    visual_bone_part: Optional[str] = None,
+    visual_anatomy: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
-    """Analyzes Chest & Musculoskeletal X-Ray documents/images."""
+    """
+    Analyzes Chest & Musculoskeletal X-Ray documents/images with strict anatomical
+    identification, quality checks, and safe handling of normal or uncertain images
+    (never fabricating fractures when no confirmed fracture evidence or validated AI model exists).
+    """
+    from services.radiology_service import has_validated_radiology_model
+
     raw_txt = f"{text}\n{filename}".lower()
     txt = f"{_normalize_medical_tokens(text)} {_normalize_medical_tokens(filename)} {raw_txt}"
+    norm_text_only = f"{_normalize_medical_tokens(text)} {(text or '').lower()}"
+    norm_fn_only = _normalize_medical_tokens(filename)
 
     bone_part_labels = {
         'thumb': 'Thumb (1st Metacarpal / Phalanx)',
-        'hand': 'Hand (Metacarpals / Phalanges)',
-        'forearm': 'Wrist / Forearm (Radius & Ulna)',
+        'hand': 'Hand (Metacarpals & Phalanges)',
+        'fingers': 'Fingers (Phalanges)',
+        'palm': 'Palm / Metacarpals',
+        'wrist': 'Wrist (Carpals / Distal Radius & Ulna)',
+        'forearm': 'Forearm (Radius & Ulna)',
+        'elbow': 'Elbow Joint (Distal Humerus / Proximal Radius-Ulna)',
+        'shoulder': 'Shoulder / Clavicle & Humeral Head',
         'arm': 'Upper Arm / Shoulder (Humerus / Clavicle)',
         'femur': 'Femur (Thigh Bone)',
         'knee': 'Knee Joint (Patella)',
         'lower_leg': 'Tibia / Fibula (Lower Leg)',
-        'foot': 'Foot / Ankle Bones',
+        'ankle': 'Ankle Joint (Malleoli, Talus & Calcaneus)',
+        'foot': 'Foot (Tarsals, Metatarsals & Phalanges)',
+        'toes': 'Toes (Foot Phalanges)',
+        'pelvis': 'Pelvis & Hip Articulation',
         'spine': 'Spinal Column (Vertebrae)',
         'ribs': 'Thoracic Ribcage / Sternum',
+        'chest': 'Chest / Thorax',
         'skull': 'Cranium / Facial Bones',
     }
-    valid_hint = bone_part_hint.strip().lower() if isinstance(bone_part_hint, str) and bone_part_hint.strip().lower() in bone_part_labels else None
+    valid_hint = (
+        bone_part_hint.strip().lower()
+        if isinstance(bone_part_hint, str) and bone_part_hint.strip().lower() in bone_part_labels
+        else None
+    )
+
+    vis_info = visual_anatomy or {}
+    vis_region = (vis_info.get('region') or visual_bone_part or '').strip().lower()
+    vis_conf_label = vis_info.get('confidence_label') or ('medium' if vis_region and vis_region != 'uncertain' else 'low')
+    vis_quality = vis_info.get('quality') or {'quality': 'unknown', 'issues': []}
+    has_focal_highlight = bool(vis_info.get('has_focal_highlight'))
+    model_configured = has_validated_radiology_model()
+
+    # Determine explicit anatomical region cleanly across all 20 body regions
+    def _detect_text_bone_region(search_txt: str) -> Optional[str]:
+        if not search_txt or not search_txt.strip():
+            return None
+        if re.search(r'\b(thumb|first metacarpal|1st metacarpal|bennett|rolando|gamekeeper)\b', search_txt):
+            return 'thumb'
+        if re.search(r'\b(wrist|carpal|carpals|scaphoid|lunate|colles|distal radius)\b', search_txt) and not re.search(r'\bforearm\b', search_txt):
+            return 'wrist'
+        if re.search(r'\b(finger|fingers|distal phalanx|middle phalanx|proximal phalanx|pinky|index finger|ring finger)\b', search_txt) and not re.search(r'\bhand\b', search_txt):
+            return 'fingers'
+        if re.search(r'\b(palm|palmar)\b', search_txt) and not re.search(r'\bhand\b', search_txt):
+            return 'palm'
+        if re.search(r'\b(hand|hands|metacarpal|metacarpals|phalanx|phalanges|knuckle|boxer)\b', search_txt):
+            return 'hand'
+        if re.search(r'\b(radius|ulna|forearm|radioulnar)\b', search_txt):
+            return 'forearm'
+        if re.search(r'\b(elbow|olecranon|radial head)\b', search_txt):
+            return 'elbow'
+        if re.search(r'\b(shoulder|clavicle|collarbone|scapula|glenoid)\b', search_txt):
+            return 'shoulder'
+        if re.search(r'\b(humerus|humeral|upper arm|arm)\b', search_txt):
+            return 'arm'
+        if re.search(r'\b(ankle|malleolus|malleoli|bimalleolar|trimalleolar|talus|talocrural)\b', search_txt) and not re.search(r'\b(foot|metatarsal|toe|toes|heel)\b', search_txt):
+            return 'ankle'
+        if re.search(r'\b(toe|toes|hallux)\b', search_txt) and not re.search(r'\bfoot\b', search_txt):
+            return 'toes'
+        if re.search(r'\b(foot|feet|heel|calcaneus|metatarsal|metatarsals|tarsal|tarsals|ankle)\b', search_txt):
+            return 'foot'
+        if re.search(r'\b(tibia|fibula|shin|lower leg|lowerleg)\b', search_txt):
+            return 'lower_leg'
+        if re.search(r'\b(knee|patella|kneecap)\b', search_txt):
+            return 'knee'
+        if re.search(r'\b(femur|thigh|femoral)\b', search_txt):
+            return 'femur'
+        if re.search(r'\b(pelvis|pelvic|hip|acetabulum|iliac|pubic|sacrum)\b', search_txt):
+            return 'pelvis'
+        if re.search(r'\b(spine|spinal|vertebra|vertebrae|lumbar|cervical|thoracic)\b', search_txt):
+            return 'spine'
+        if re.search(r'\b(rib|ribs|ribcage|sternum)\b', search_txt):
+            return 'ribs'
+        if re.search(r'\b(skull|cranium|mandible|jaw|zygomatic|nasal bone)\b', search_txt):
+            return 'skull'
+        if re.search(r'\b(chest|cxr|thorax)\b', search_txt):
+            return 'chest'
+        return None
+
+    text_region = _detect_text_bone_region(norm_text_only)
+    filename_region = _detect_text_bone_region(norm_fn_only)
+
+    # Priority order: Explicit user hint -> Explicit clinical text region -> Visual radiograph anatomy (never stale history) -> Filename cue
+    if valid_hint:
+        resolved_region = valid_hint
+    elif text_region:
+        resolved_region = text_region
+    elif vis_region and vis_region != 'uncertain' and vis_region in bone_part_labels:
+        resolved_region = vis_region
+    elif filename_region:
+        resolved_region = filename_region
+    elif vis_region == 'uncertain':
+        resolved_region = 'uncertain'
+    else:
+        resolved_region = 'general'
 
     # Check for Pneumonia / Lung Consolidation (negation-aware)
     if not valid_hint and _has_positive_finding(txt, ['pneumonia', 'consolidation', 'infiltrate', 'opacit', 'haziness', 'air bronchogram']):
@@ -385,6 +486,7 @@ def analyze_xray(
             'condition_name': 'Lobar Pneumonia / Pulmonary Consolidation',
             'affected_organ': 'lungs',
             'organ_display': 'Lungs (Pulmonary System)',
+            'anatomical_region': 'chest',
             'severity': 'Severe',
             'urgency': 'Prompt medical attention required within 24 hours',
             'primary_finding': 'Dense alveolar consolidation identified in lung parenchyma consistent with acute pulmonary infection.',
@@ -405,133 +507,260 @@ def analyze_xray(
             'recommended_organ_3d': 'lungs'
         }
 
-    # Check for Bone Fracture / Break / Musculoskeletal Trauma
+    # Check if image / report explicitly depicts uncertain anatomy with no clarifying context
+    if resolved_region == 'uncertain':
+        unclear_msg = 'Unable to confidently identify the anatomical region. Please upload a clearer image or request radiologist review.'
+        return {
+            'modality': 'xray',
+            'modality_display': 'Radiograph / X-Ray (Review Required)',
+            'condition_name': unclear_msg,
+            'affected_organ': 'general',
+            'organ_display': 'Unclear Anatomical Region (Radiologist Review Needed)',
+            'bone_part': 'general',
+            'anatomical_region': 'uncertain',
+            'severity': 'Verification Needed',
+            'urgency': 'Qualified radiologist review recommended; upload a clearer full-frame radiograph.',
+            'primary_finding': unclear_msg,
+            'simple_explanation': {
+                'en': unclear_msg,
+                'hi': 'शारीरिक अंग की स्पष्ट पहचान नहीं हो पाई। कृपया अधिक स्पष्ट एक्स-रे अपलोड करें या रेडियोलॉजिस्ट से जांच कराएं।',
+                'mr': 'एक्स-रे मधील नेमका भाग खात्रीशीर ओळखता आला नाही. कृपया स्पष्ट फोटो अपलोड करा किंवा रेडिओलॉजिस्टचा सल्ला घ्या.'
+            },
+            'radiology_assessment': {
+                'anatomical_region': 'uncertain',
+                'image_quality': vis_quality.get('quality', 'poor'),
+                'quality_notes': vis_quality.get('issues', []),
+                'bone_alignment': 'Unable to evaluate reliably due to unclear image/landmarks',
+                'cortical_continuity': 'Indeterminate — requires radiologist evaluation',
+                'possible_fracture_lines': 'Not confirmed — automated model cannot evaluate safely',
+                'displacement': 'Indeterminate',
+                'angulation': 'Indeterminate',
+                'joint_involvement': 'Indeterminate',
+                'visible_abnormalities': 'None confirmed by automated analysis',
+                'imaging_model_configured': model_configured,
+            },
+            'pathological_details': [
+                {'region': 'Image Quality & Anatomy Check', 'finding': unclear_msg, 'status': 'Verification Needed'}
+            ],
+            'specialist_recommended': 'Radiologist / Orthopedic Specialist',
+            'specialist_qualification': 'MBBS + MD (Radiodiagnosis) / MS (Orthopaedics)',
+            'specialist_reason': 'Unclear or low-contrast radiograph requires direct human radiologist interpretation.',
+            'recommended_organ_3d': None,
+        }
+
     fracture_triggers = [
         'fracture', 'fractur', 'cortical break', 'discontinuity', 'displaced', 'comminuted',
         'trauma', 'callus', 'broken', 'bone break', 'breakage', 'hairline',
         'crack', 'fissure', 'avulsion', 'greenstick', 'colles', 'boxer', 'thebone'
     ]
-    bone_region_pat = r'\b(hand|finger|fingers|thumb|palm|metacarpal|metacarpals|phalanx|phalanges|carpal|carpals|scaphoid|wrist|radius|ulna|forearm|humerus|upper arm|elbow|shoulder|clavicle|collarbone|femur|thigh|hip|tibia|fibula|shin|lower leg|knee|patella|ankle|foot|heel|calcaneus|metatarsal|toe|spine|vertebra|rib|ribs|skull|mandible|jaw)\b'
-    has_explicit_chest_cue = any(k in txt for k in ['chest', 'cxr', 'cardiomegaly', 'enlarged heart', 'cardiac silhouette', 'pericardial', 'lung field', 'costophrenic'])
-    has_bone_or_fracture_word = _has_positive_finding(txt, fracture_triggers) or bool(re.search(bone_region_pat, txt)) or ('bone' in txt)
-    has_fracture_cue = (
-        bool(valid_hint)
-        or _has_positive_finding(txt, fracture_triggers)
-        or ('bone' in txt and any(k in txt for k in ['x ray', 'x-ray', 'xray', 'radiograph', 'picture', 'break', 'pain', 'ortho']))
-        or (
-            bool(re.search(bone_region_pat, txt))
-            and (is_radiograph or any(k in txt for k in ['x ray', 'x-ray', 'xray', 'radiograph', 'ap', 'pa', 'oblique', 'lateral', 'break', 'pain', 'ortho', 'swelling', 'injury', 'cast']))
-        )
-        or (is_radiograph and (not has_explicit_chest_cue or has_bone_or_fracture_word))
-    )
-    if has_fracture_cue:
-        bone_name = 'Unspecified Bone (Select Injured Bone in 3D)'
-        bone_part = 'general'
-        if valid_hint:
-            bone_part = valid_hint
-            bone_name = bone_part_labels[valid_hint]
-        elif re.search(r'\b(thumb|first metacarpal|1st metacarpal|bennett|rolando|gamekeeper)\b', txt):
-            bone_name = 'Thumb (1st Metacarpal / Phalanx)'
-            bone_part = 'thumb'
-        elif re.search(r'\b(hand|finger|fingers|palm|metacarpal|metacarpals|phalanx|phalanges|carpal|carpals|scaphoid|lunate|knuckle|boxer)\b', txt):
-            bone_name = 'Hand (Metacarpals / Phalanges)'
-            bone_part = 'hand'
-        elif re.search(r'\b(wrist|radius|ulna|forearm|colles|distal radius)\b', txt):
-            bone_name = 'Wrist / Forearm (Radius & Ulna)'
-            bone_part = 'forearm'
-        elif re.search(r'\b(humerus|upper arm|arm|elbow|shoulder|clavicle|collarbone|scapula)\b', txt):
-            bone_name = 'Upper Arm / Shoulder (Humerus / Clavicle)'
-            bone_part = 'arm'
-        elif re.search(r'\b(femur|thigh|hip|femoral)\b', txt):
-            bone_name = 'Femur (Thigh Bone)'
-            bone_part = 'femur'
-        elif re.search(r'\b(knee|patella|kneecap)\b', txt):
-            bone_name = 'Knee Joint (Patella)'
-            bone_part = 'knee'
-        elif re.search(r'\b(tibia|fibula|shin|lower leg|leg)\b', txt):
-            bone_name = 'Tibia / Fibula (Lower Leg)'
-            bone_part = 'lower_leg'
-        elif re.search(r'\b(foot|ankle|heel|calcaneus|metatarsal|metatarsals|toe|toes|tarsal)\b', txt):
-            bone_name = 'Foot / Ankle Bones'
-            bone_part = 'foot'
-        elif re.search(r'\b(spine|spinal|vertebra|vertebrae|lumbar|cervical|thoracic)\b', txt):
-            bone_name = 'Spinal Column (Vertebrae)'
-            bone_part = 'spine'
-        elif re.search(r'\b(rib|ribs|ribcage|sternum)\b', txt):
-            bone_name = 'Thoracic Ribcage / Sternum'
-            bone_part = 'ribs'
-        elif re.search(r'\b(skull|cranium|mandible|jaw|zygomatic|nasal bone)\b', txt):
-            bone_name = 'Cranium / Facial Bones'
-            bone_part = 'skull'
-        elif isinstance(visual_bone_part, str) and visual_bone_part.strip().lower() in bone_part_labels:
-            bone_part = visual_bone_part.strip().lower()
-            bone_name = bone_part_labels[bone_part]
+    explicit_normal_bone = bool(
+        re.search(r'\b(normal\s+(?:hand|foot|ankle|wrist|knee|spine|skull|x-?ray|radiograph)|no\s+(?:acute\s+)?(?:fracture|osseous\s+abnormality|dislocation)|unremarkable|intact\s+bones?|bones?\s+(?:are\s+)?intact)\b', txt)
+    ) and not _has_positive_finding(txt, fracture_triggers)
 
-        bone_part_hi_mr = {
-            'thumb': ('अंगूठे (1st Metacarpal / Phalanx)', 'अंगठ्याच्या हाडाचे (1st Metacarpal)'),
-            'hand': ('हाथ व उंगलियों (Metacarpals)', 'हाताच्या व बोटांच्या हाडांचे'),
-            'forearm': ('कलाई / अग्रबाहु (Radius & Ulna)', 'मनगट व हाताच्या हाडांचे'),
-            'arm': ('ऊपरी बांह / कंधे (Humerus)', 'दंड / खांद्याच्या हाडाचे'),
-            'femur': ('जांघ की हड्डी (Femur)', 'मांडीच्या हाडाचे (Femur)'),
-            'knee': ('घुटने के जोड़ (Patella)', 'गुडघ्याच्या हाडाचे (Patella)'),
-            'lower_leg': ('निचले पैर (Tibia / Fibula)', 'नडगीच्या हाडाचे (Tibia / Fibula)'),
-            'foot': ('पैर / टखने की हड्डी', 'पाऊल व घोट्याच्या हाडाचे'),
-            'spine': ('रीढ़ की हड्डी (Vertebrae)', 'पाठीच्या कण्याचे (Vertebrae)'),
-            'ribs': ('पसलियों / छाती की हड्डी', 'बरगड्यांच्या हाडांचे'),
-            'skull': ('खोपड़ी / चेहरे की हड्डी (Cranium)', 'कवटी / चेहऱ्याच्या हाडांचे (Cranium)'),
-            'general': ('संबंधित हड्डी', 'संबंधित हाडाचे'),
+    bone_name = bone_part_labels.get(resolved_region, 'Unspecified Bone Region')
+    canvas_bone_map = {
+        'fingers': 'hand', 'palm': 'hand',
+        'wrist': 'forearm', 'elbow': 'arm', 'shoulder': 'arm',
+        'ankle': 'foot', 'toes': 'foot', 'pelvis': 'femur', 'chest': 'ribs',
+    }
+    bone_part = resolved_region if resolved_region in bone_part_labels else 'general'
+    bone_part_hi_mr = {
+        'thumb': ('अंगूठे (1st Metacarpal / Phalanx)', 'अंगठ्याच्या हाडाचे (1st Metacarpal)'),
+        'hand': ('हाथ व उंगलियों (Metacarpals)', 'हाताच्या व बोटांच्या हाडांचे'),
+        'fingers': ('उंगलियों (Phalanges)', 'बोटांच्या हाडांचे (Phalanges)'),
+        'palm': ('हथेली (Metacarpals)', 'तळहाताच्या हाडांचे'),
+        'wrist': ('कलाई (Wrist / Carpals)', 'मनगटाच्या हाडाचे (Wrist)'),
+        'forearm': ('अग्रबाहु (Radius & Ulna)', 'हाताच्या हाडांचे (Radius & Ulna)'),
+        'elbow': ('कोहनी (Elbow Joint)', 'कोपराचा सांधा (Elbow)'),
+        'shoulder': ('कंधा / कॉलरबोन (Shoulder / Clavicle)', 'खांदा / कॉलरबोनचे हाड'),
+        'arm': ('ऊपरी बांह (Humerus)', 'दंडाचे हाड (Humerus)'),
+        'femur': ('जांघ की हड्डी (Femur)', 'मांडीच्या हाडाचे (Femur)'),
+        'knee': ('घुटने के जोड़ (Patella)', 'गुडघ्याच्या हाडाचे (Patella)'),
+        'lower_leg': ('निचले पैर (Tibia / Fibula)', 'नडगीच्या हाडाचे (Tibia / Fibula)'),
+        'ankle': ('टखना (Ankle Joint)', 'घोट्याचे हाड (Ankle)'),
+        'foot': ('पैर (Foot / Metatarsals)', 'पावलाचे हाड (Foot)'),
+        'toes': ('पैर की उंगलियां (Toes)', 'पायाच्या बोटांचे हाड'),
+        'pelvis': ('कूल्हा / पेल्विस (Pelvis)', 'कंबर / पेल्विसचे हाड'),
+        'spine': ('रीढ़ की हड्डी (Vertebrae)', 'पाठीच्या कण्याचे (Vertebrae)'),
+        'ribs': ('पसलियों / छाती की हड्डी', 'बरगड्यांच्या हाडांचे'),
+        'skull': ('खोपड़ी / चेहरे की हड्डी (Cranium)', 'कवटी / चेहऱ्याच्या हाडांचे (Cranium)'),
+        'chest': ('छाती / वक्ष (Chest / Thorax)', 'छातीचा भाग (Chest / Thorax)'),
+        'general': ('संबंधित हड्डी', 'संबंधित हाडाचे'),
+    }
+    bone_hi, bone_mr = bone_part_hi_mr.get(bone_part, (bone_name, bone_name))
+
+    # Case A: Explicitly Normal bone / chest X-ray (MUST NOT invent a fracture!)
+    if explicit_normal_bone:
+        is_chest = (resolved_region == 'chest')
+        return {
+            'modality': 'xray',
+            'modality_display': 'Chest Radiograph (CXR)' if is_chest else f'Musculoskeletal X-Ray ({bone_name})',
+            'condition_name': f'Normal {bone_name} Radiograph (No Fracture Detected)' if not is_chest else 'Normal Radiological Study',
+            'affected_organ': 'lungs' if is_chest else 'bones',
+            'organ_display': 'Lungs & Thoracic Cavity' if is_chest else bone_name,
+            'bone_part': bone_part,
+            'anatomical_region': resolved_region,
+            'severity': 'Normal',
+            'urgency': 'Routine preventive care; correlate clinically if pain persists.',
+            'primary_finding': (
+                f'Report indicates normal {bone_name} alignment without acute fracture or dislocation.'
+                if not is_chest else
+                'Bilateral lung fields clear with crisp costophrenic angles. No acute osseous or cardiopulmonary abnormality.'
+            ),
+            'simple_explanation': {
+                'en': f'No fracture or acute abnormality is indicated in the {bone_name} report. If you still experience pain, swelling, or limited movement, consult a physician for clinical correlation.',
+                'hi': f'{bone_name} की रिपोर्ट में कोई फ्रैक्चर या गंभीर हड्डी की चोट नहीं बताई गई है। यदि दर्द बना रहे तो डॉक्टर को दिखाएं।',
+                'mr': f'{bone_name} च्या अहवालात कोणतेही फ्रॅक्चर आढळले नाही. वेदना कायम राहिल्यास डॉक्टरांचा सल्ला घ्या.'
+            },
+            'radiology_assessment': {
+                'anatomical_region': resolved_region,
+                'image_quality': vis_quality.get('quality', 'adequate'),
+                'bone_alignment': 'Preserved per report text',
+                'cortical_continuity': 'Intact per report text; no cortical break stated',
+                'possible_fracture_lines': 'None reported',
+                'displacement': 'None',
+                'angulation': 'None',
+                'joint_involvement': 'None reported',
+                'visible_abnormalities': 'None reported',
+                'imaging_model_configured': model_configured,
+            },
+            'pathological_details': [
+                {'region': bone_name, 'finding': 'No fracture or acute osseous abnormality reported', 'status': 'Normal'},
+            ],
+            'specialist_recommended': 'General Physician',
+            'specialist_qualification': 'MBBS or MD (General Medicine)',
+            'specialist_reason': 'Normal baseline study; follow up with clinician only if symptoms persist.',
+            'recommended_organ_3d': 'lungs' if is_chest else 'bones',
         }
-        bone_hi, bone_mr = bone_part_hi_mr.get(bone_part, (bone_name, bone_name))
+
+    # Case B: Check whether fracture/trauma is actually supported by report text, explicit focal annotation, or hint
+    has_text_fracture = _has_positive_finding(txt, fracture_triggers) or (
+        'bone' in txt and any(k in txt for k in ['break', 'broken', 'discontinuity', 'fracture'])
+    )
+    has_explicit_chest_cue = any(k in txt for k in ['chest', 'cxr', 'cardiomegaly', 'enlarged heart', 'cardiac silhouette', 'pericardial', 'lung field', 'costophrenic'])
+    if has_text_fracture or valid_hint or has_focal_highlight:
+        # Extract report-stated alignment / displacement / angulation / joint details without inventing unseen measurements
+        disp_m = re.search(r'(?:displace(?:d|ment)|offset)[^.\n]{0,60}', txt)
+        ang_m = re.search(r'(?:\d+\s*degrees?[^.\n]{0,40}|angulation[^.\n]{0,40})', txt)
+        joint_m = re.search(r'(?:intra-?articular|joint\s+(?:space|involvement|effusion|subluxation)|articulation)[^.\n]{0,50}', txt)
+
+        alignment_note = 'Reported altered alignment / fracture fragment positioning' if disp_m or 'displaced' in txt else 'Requires direct radiographic film correlation for full alignment grading'
+        cortical_note = (
+            f'Report describes cortical break / fracture line involving {bone_name}.'
+            if has_text_fracture else
+            f'Focal trauma region localized on {bone_name}; confirm cortical break directly on clinical film with a radiologist.'
+        )
+        disp_note = disp_m.group(0).strip().capitalize() if disp_m else ('Present per clinical text' if 'displaced' in txt else 'Not specified in text / review film')
+        ang_note = ang_m.group(0).strip().capitalize() if ang_m else 'Not specified in text / review film'
+        joint_note = joint_m.group(0).strip().capitalize() if joint_m else 'Evaluate adjacent joint on clinical radiograph'
 
         if bone_part == 'skull':
             urgency_msg = 'Urgent CT head and neuro-trauma / craniofacial surgical evaluation required'
-            exp_en = 'The X-ray indicates a cranial/skull fracture line in the Cranium / Facial Bones. Urgent CT head and neurosurgical trauma evaluation are needed to rule out underlying intracranial injury.'
-            exp_hi = f'एक्स-रे में {bone_hi} में फ्रैक्चर (दरार) का संकेत है। मस्तिष्क पर किसी भी अंदरूनी दबाव की जांच के लिए तुरंत सीटी स्कैन और न्यूरो-ट्रॉमा विशेषज्ञ से मूल्यांकन आवश्यक है।'
-            exp_mr = f'एक्स-रे मध्ये {bone_mr} फ्रॅक्चर (तडा) झाल्याचे स्पष्ट दिसत आहे. मेंदूवर कोणताही अंतर्गत परिणाम होऊ नये म्हणून तात्काळ सीटी स्कॅन व न्यूरो-ट्रॉमा तज्ज्ञांची तपासणी गरजेची आहे.'
+            exp_en = 'Findings reference a possible cranial/skull fracture line in the Cranium / Facial Bones. Urgent CT head and neurosurgical trauma evaluation are needed to rule out underlying intracranial injury.'
+            exp_hi = f'रिपोर्ट/इमेज में {bone_hi} में संभावित फ्रैक्चर का संकेत है। मस्तिष्क पर किसी भी अंदरूनी दबाव की जांच के लिए तुरंत सीटी स्कैन और न्यूरो-ट्रॉमा विशेषज्ञ से मूल्यांकन आवश्यक है।'
+            exp_mr = f'अहवालात {bone_mr} फ्रॅक्चर होण्याची शक्यता दर्शवली आहे. मेंदूवर अंतर्गत परिणाम होऊ नये म्हणून तात्काळ सीटी स्कॅन व न्यूरो-ट्रॉमा तज्ज्ञांची तपासणी गरजेची आहे.'
             spec_title = 'Neurosurgeon / Orthopedic Craniofacial Trauma Surgeon'
             spec_qual = 'MBBS + MS (Orthopaedics / Neuro-Trauma) or MCh (Neurosurgery)'
             spec_reason = 'Urgent cranial imaging (CT Head), neurological monitoring, and craniofacial trauma stabilization within 24 hours.'
         elif bone_part in ('ribs', 'spine'):
             urgency_msg = 'Urgent spinal / thoracic orthopedic stabilization and imaging correlation required'
-            exp_en = f'The X-ray indicates a fracture line in the {bone_name}. Prompt specialist immobilization and imaging review are needed to prevent secondary nerve or thoracic irritation.'
-            exp_hi = f'एक्स-रे में {bone_hi} में फ्रैक्चर का संकेत है। तंत्रिका या अंदरूनी अंगों की सुरक्षा के लिए तुरंत विशेषज्ञ जांच और स्थिरीकरण आवश्यक है।'
-            exp_mr = f'एक्स-रे मध्ये {bone_mr} फ्रॅक्चर झाल्याचे दिसत आहे. नसा व अंतर्गत अवयवांच्या सुरक्षिततेसाठी तात्काळ तज्ज्ञ डॉक्टरांची तपासणी आवश्यक आहे.'
+            exp_en = f'Findings indicate possible trauma involving the {bone_name}. Prompt specialist immobilization and radiologist review are needed.'
+            exp_hi = f'रिपोर्ट में {bone_hi} से जुड़ा संभावित फ्रैक्चर संकेत है। तुरंत विशेषज्ञ जांच और स्थिरीकरण आवश्यक है।'
+            exp_mr = f'अहवालात {bone_mr} संभाव्य फ्रॅक्चर दर्शवले आहे. तात्काळ तज्ज्ञ डॉक्टरांची तपासणी आवश्यक आहे.'
             spec_title = 'Orthopedic Surgeon'
             spec_qual = 'MBBS + MS (Orthopaedics) or DNB (Orthopaedics)'
             spec_reason = 'Urgent axial skeletal assessment, pain control, and protective bracing/stabilization.'
         else:
-            urgency_msg = 'Urgent orthopedic evaluation and immobilization required'
-            exp_en = f'The X-ray indicates a crack or break (fracture) in the {bone_name}. The bone needs immediate stabilization to heal properly.'
-            exp_hi = f'एक्स-रे में {bone_hi} में हड्डी टूटने (फ्रैक्चर) का संकेत है। इसे तुरंत प्लास्टर या पट्टी से स्थिर करना आवश्यक है।'
-            exp_mr = f'एक्स-रे मध्ये {bone_mr} फ्रॅक्चर (तुकडा/तडा) झाल्याचे स्पष्ट दिसत असून तात्काळ ऑर्थोपेडिक उपचारांची गरज आहे.'
+            urgency_msg = 'Orthopedic and radiologist evaluation recommended'
+            exp_en = f'Evidence indicates a suspected crack or fracture in the {bone_name}. Have an orthopedic specialist and radiologist confirm the diagnosis before immobilization.'
+            exp_hi = f'रिपोर्ट/इमेज में {bone_hi} में संभावित फ्रैक्चर का संकेत है। उचित स्थिरीकरण और प्लास्टर के लिए ऑर्थोपेडिक डॉक्टर व रेडियोलॉजिस्ट से पुष्टि कराएं।'
+            exp_mr = f'अहवाल/फोटोमध्ये {bone_mr} संभाव्य फ्रॅक्चर दिसत असून अस्थिरोग तज्ज्ञ व रेडिओलॉजिस्टकडून खात्री करून योग्य उपचार घ्यावेत.'
             spec_title = 'Orthopedic Surgeon'
             spec_qual = 'MBBS + MS (Orthopaedics) or DNB (Orthopaedics)'
-            spec_reason = 'Requires specialized anatomical reduction, splinting/casting, or surgical fixation to ensure correct bone alignment.'
+            spec_reason = 'Requires specialist confirmation, anatomical alignment assessment, and immobilization/splinting if fracture is confirmed.'
 
         return {
             'modality': 'xray',
             'modality_display': 'Musculoskeletal X-Ray',
-            'condition_name': f'Bone Fracture ({bone_name})',
+            'condition_name': f'Suspected Bone Fracture ({bone_name})' if not has_text_fracture else f'Bone Fracture ({bone_name})',
             'affected_organ': 'bones',
             'organ_display': bone_name,
             'bone_part': bone_part,
+            'anatomical_region': resolved_region,
+            'canvas_bone_part': canvas_bone_map.get(bone_part, bone_part),
             'severity': 'Severe',
             'urgency': urgency_msg,
-            'primary_finding': f'Cortical discontinuity and fracture line visualized in the {bone_name}.',
-            'simple_explanation': {
-                'en': exp_en,
-                'hi': exp_hi,
-                'mr': exp_mr,
+            'primary_finding': cortical_note,
+            'radiology_assessment': {
+                'anatomical_region': resolved_region,
+                'image_quality': vis_quality.get('quality', 'adequate'),
+                'bone_alignment': alignment_note,
+                'cortical_continuity': cortical_note,
+                'possible_fracture_lines': 'Stated in report text' if has_text_fracture else 'Focal highlight present; requires radiologist film confirmation',
+                'displacement': disp_note,
+                'angulation': ang_note,
+                'joint_involvement': joint_note,
+                'visible_abnormalities': f'{bone_name} trauma finding',
+                'imaging_model_configured': model_configured,
             },
+            'simple_explanation': {'en': exp_en, 'hi': exp_hi, 'mr': exp_mr},
             'pathological_details': [
-                {'region': bone_name, 'finding': 'Cortical discontinuity / fracture line localized', 'status': 'Abnormal'},
-                {'region': 'Adjacent Soft Tissue', 'finding': 'Localized soft tissue swelling evident', 'status': 'Abnormal'},
-                {'region': 'Adjacent Articulation', 'finding': 'Surrounding structural alignment evaluated', 'status': 'Normal'}
+                {'region': bone_name, 'finding': cortical_note, 'status': 'Abnormal'},
+                {'region': 'Alignment & Displacement', 'finding': f'{alignment_note} ({disp_note})', 'status': 'Abnormal'},
+                {'region': 'Joint Involvement', 'finding': joint_note, 'status': 'Normal' if 'evaluate' in joint_note.lower() else 'Abnormal'}
             ],
             'specialist_recommended': spec_title,
             'specialist_qualification': spec_qual,
             'specialist_reason': spec_reason,
             'recommended_organ_3d': 'bones'
+        }
+
+    # Case C: Bare radiograph image with identifiable anatomy (hand, foot, ankle, wrist, etc.)
+    # WITHOUT confirmed fracture text and WITHOUT a validated fracture AI model:
+    # NEVER invent a fracture diagnosis; clearly disclose model limitation and request radiologist review!
+    if is_radiograph and not has_explicit_chest_cue and bone_part != 'general':
+        limitation_msg = (
+            f"Anatomical region identified as {bone_name}. Automated fracture detection cannot confirm or exclude "
+            f"a fracture on this image because no validated diagnostic radiology AI model is configured. "
+            f"Please upload the written radiologist report or request qualified radiologist review."
+        )
+        return {
+            'modality': 'xray',
+            'modality_display': f'Musculoskeletal Radiograph ({bone_name})',
+            'condition_name': f'{bone_name} Radiograph — Radiologist Review Required',
+            'affected_organ': 'bones',
+            'organ_display': bone_name,
+            'bone_part': bone_part,
+            'anatomical_region': resolved_region,
+            'canvas_bone_part': canvas_bone_map.get(bone_part, bone_part),
+            'severity': 'Verification Needed',
+            'urgency': 'Qualified radiologist / orthopedic film review required (do not assume fracture or normal clearance).',
+            'primary_finding': limitation_msg,
+            'radiology_assessment': {
+                'anatomical_region': resolved_region,
+                'image_quality': vis_quality.get('quality', 'adequate'),
+                'quality_notes': vis_quality.get('issues', []),
+                'bone_alignment': 'Requires radiologist assessment on full-resolution film',
+                'cortical_continuity': 'Unverified — no validated automated fracture-detection AI model is configured',
+                'possible_fracture_lines': 'Indeterminate without radiologist report or validated vision model',
+                'displacement': 'Indeterminate',
+                'angulation': 'Indeterminate',
+                'joint_involvement': 'Indeterminate',
+                'visible_abnormalities': f'Anatomical region: {bone_name}; fracture status unverified',
+                'imaging_model_configured': model_configured,
+            },
+            'simple_explanation': {
+                'en': limitation_msg,
+                'hi': f'छवि में शारीरिक भाग ({bone_hi}) पहचाना गया है, लेकिन बिना प्रमाणित रेडियोलॉजी AI मॉडल या लिखित रिपोर्ट के फ्रैक्चर की पुष्टि नहीं की जा सकती। कृपया योग्य रेडियोलॉजिस्ट या डॉक्टर से फिल्म की जांच कराएं।',
+                'mr': f'फोटोमध्ये शारीरिक भाग ({bone_mr}) ओळखला गेला आहे, परंतु प्रमाणित रेडिओलॉजी AI मॉडेल किंवा लिखित अहवालाशिवाय फ्रॅक्चरची खात्री करता येत नाही. कृपया रेडिओलॉजिस्ट किंवा डॉक्टरांकडून तपासून घ्या.'
+            },
+            'pathological_details': [
+                {'region': bone_name, 'finding': 'Anatomical region localized; fracture evaluation requires qualified radiologist review', 'status': 'Verification Needed'},
+            ],
+            'specialist_recommended': 'Radiologist / Orthopedic Specialist',
+            'specialist_qualification': 'MBBS + MD (Radiodiagnosis) / MS (Orthopaedics)',
+            'specialist_reason': 'Raw radiograph image without diagnostic text requires human radiologist interpretation.',
+            'recommended_organ_3d': 'bones',
         }
 
     # Check for Osteoarthritis / Joint Wear
@@ -592,6 +821,46 @@ def analyze_xray(
     # Dynamic fallback for pleural effusion, pneumothorax, tuberculosis, spondylosis, or any other finding
     dynamic_res = _analyze_unmatched_clinical_text('xray', text, filename)
     if dynamic_res:
+        # When anatomy could not be identified at all for an X-ray upload, return explicit unclear-region guidance
+        if resolved_region in ('general', 'uncertain') and not text.strip():
+            unclear_msg = 'Unable to confidently identify the anatomical region. Please upload a clearer image or request radiologist review.'
+            return {
+                'modality': 'xray',
+                'modality_display': 'Radiograph / X-Ray (Review Required)',
+                'condition_name': unclear_msg,
+                'affected_organ': 'general',
+                'organ_display': 'Unclear Anatomical Region (Radiologist Review Needed)',
+                'bone_part': 'general',
+                'anatomical_region': 'uncertain',
+                'severity': 'Verification Needed',
+                'urgency': 'Qualified radiologist review recommended; upload a clearer full-frame radiograph.',
+                'primary_finding': unclear_msg,
+                'simple_explanation': {
+                    'en': unclear_msg,
+                    'hi': 'शारीरिक अंग की स्पष्ट पहचान नहीं हो पाई। कृपया अधिक स्पष्ट एक्स-रे अपलोड करें या रेडियोलॉजिस्ट से जांच कराएं।',
+                    'mr': 'एक्स-रे मधील नेमका भाग खात्रीशीर ओळखता आला नाही. कृपया स्पष्ट फोटो अपलोड करा किंवा रेडिओलॉजिस्टचा सल्ला घ्या.'
+                },
+                'radiology_assessment': {
+                    'anatomical_region': 'uncertain',
+                    'image_quality': vis_quality.get('quality', 'poor'),
+                    'quality_notes': vis_quality.get('issues', []),
+                    'bone_alignment': 'Unable to evaluate reliably due to unclear image/landmarks',
+                    'cortical_continuity': 'Indeterminate — requires radiologist evaluation',
+                    'possible_fracture_lines': 'Not confirmed — automated model cannot evaluate safely',
+                    'displacement': 'Indeterminate',
+                    'angulation': 'Indeterminate',
+                    'joint_involvement': 'Indeterminate',
+                    'visible_abnormalities': 'None confirmed by automated analysis',
+                    'imaging_model_configured': model_configured,
+                },
+                'pathological_details': [
+                    {'region': 'Image Quality & Anatomy Check', 'finding': unclear_msg, 'status': 'Verification Needed'}
+                ],
+                'specialist_recommended': 'Radiologist / Orthopedic Specialist',
+                'specialist_qualification': 'MBBS + MD (Radiodiagnosis) / MS (Orthopaedics)',
+                'specialist_reason': 'Unclear or low-contrast radiograph requires direct human radiologist interpretation.',
+                'recommended_organ_3d': None,
+            }
         return dynamic_res
 
     # Normal / Baseline X-Ray
@@ -2468,15 +2737,22 @@ def process_medical_report(
     manual_data: Optional[Dict[str, Any]] = None,
     is_radiograph: bool = False,
     bone_part_hint: Optional[str] = None,
-    visual_bone_part: Optional[str] = None
+    visual_bone_part: Optional[str] = None,
+    visual_anatomy: Optional[Dict[str, Any]] = None,
+    file_info: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
     """
     Unified entry point for medical report analysis:
-    1. Identifies modality (X-Ray, MRI, CT, USG, ECG, Blood test).
-    2. Dispatches to the corresponding clinically grounded analysis engine.
-    3. Guarantees NEVER applying an X-ray model to an MRI or blood test.
-    4. Formulates severity, 3D anatomical organ mapping, and doctor recommendation.
+    1. Identifies modality (X-Ray, MRI, CT, USG, ECG, Urine test, Blood test).
+    2. Dispatches cleanly without cross-request contamination.
+    3. Runs independent anatomical consistency validation before returning final output.
+    4. Separates extracted original observations from AI-generated explanations & safety limits.
     """
+    from services.validation_service import validate_radiology_output
+    from services.radiology_service import has_validated_radiology_model
+    from services.ocr_service import extract_clinical_metadata
+
+    request_analysis_id = str(uuid.uuid4())
     has_manual_values = bool(manual_data and any(
         (isinstance(v, list) and len(v) > 0) or (not isinstance(v, list) and v is not None and str(v).strip() != '')
         for v in manual_data.values()
@@ -2492,13 +2768,18 @@ def process_medical_report(
     elif explicit_mod:
         modality = explicit_mod
     elif is_radiograph or auto_detected in ('xray', 'mri', 'ct_scan', 'ultrasound', 'ecg'):
-        modality = 'xray' if (is_radiograph and auto_detected == 'blood_test') else auto_detected
+        modality = 'xray' if (is_radiograph and auto_detected in ('blood_test', 'urine_test')) else auto_detected
     elif has_manual_values:
         modality = 'blood_test'
     else:
         modality = auto_detected
 
-    logger.info(f"Processing medical report: filename='{filename}', detected_modality='{modality}', is_radiograph={is_radiograph}, bone_part_hint='{bone_part_hint}'")
+    # Privacy guard: never log filenames/text containing patient identifiers
+    safe_ext = (os.path.splitext(filename or '')[1].lstrip('.').upper() or 'TEXT')
+    logger.info(
+        f"Processing report id={request_analysis_id[:8]} ext={safe_ext} modality={modality} "
+        f"is_radiograph={is_radiograph} hint_set={bool(bone_part_hint)}"
+    )
 
     if modality == 'xray':
         result = analyze_xray(
@@ -2506,7 +2787,8 @@ def process_medical_report(
             filename,
             bone_part_hint=bone_part_hint,
             is_radiograph=is_radiograph,
-            visual_bone_part=visual_bone_part
+            visual_bone_part=visual_bone_part,
+            visual_anatomy=visual_anatomy,
         )
     elif modality == 'mri':
         result = analyze_mri(text, filename)
@@ -2516,8 +2798,25 @@ def process_medical_report(
         result = analyze_ultrasound(text, filename)
     elif modality == 'ecg':
         result = analyze_ecg(text, filename)
+    elif modality == 'urine_test':
+        result = analyze_blood_test(text, filename, manual_data=manual_data)
+        result['modality'] = 'urine_test'
+        result['modality_display'] = 'Urine Routine / Urinalysis Report'
+        if result.get('affected_organ') == 'general' and result.get('parameters'):
+            result['affected_organ'] = 'kidneys'
+            result['recommended_organ_3d'] = 'kidneys'
     else:
         result = analyze_blood_test(text, filename, manual_data=manual_data)
+
+    # Independent anatomical consistency validation gate BEFORE doctor lookup and final payload
+    result = validate_radiology_output(
+        result,
+        visual_anatomy=visual_anatomy,
+        text=text,
+        filename=filename,
+        explicit_hint=bone_part_hint,
+        is_radiograph=is_radiograph,
+    )
 
     # Attach severity-calibrated specialist guidance & live verified doctor suggestions
     from services.doctor_recommendation_service import (
@@ -2525,7 +2824,7 @@ def process_medical_report(
         get_severity_based_doctor_recommendations,
     )
 
-    if 'severity_tier' not in result:
+    if 'severity_tier' not in result or result.get('validation', {}).get('status') == 'failed_blocked':
         sev_tuned = resolve_severity_specialist_text(
             affected_organ=result.get('affected_organ') or 'general',
             severity=result.get('severity', 'Moderate'),
@@ -2546,11 +2845,67 @@ def process_medical_report(
     result['emergency_notice'] = rec_payload.get('emergency_notice')
     result['suggested_doctors'] = rec_payload.get('doctors', [])
 
+    # Clear separation of extracted report evidence vs AI interpretation + explicit clinical safety disclosure
+    extracted_meta = extract_clinical_metadata(text)
+    impression_line = _extract_impression_line(text)
+    sev_low = (result.get('severity') or '').lower()
+    is_uncertain = ('verification' in sev_low) or (result.get('validation', {}).get('status') in ('failed_blocked', 'passed_with_warnings'))
+    result['request_analysis_id'] = request_analysis_id
+    result['anatomical_region'] = result.get('anatomical_region') or result.get('bone_part') or result.get('affected_organ')
+    if file_info:
+        result['file_info'] = file_info
+    result['extracted_report_data'] = {
+        'metadata': extracted_meta,
+        'impressions_in_report': [impression_line] if impression_line else [],
+        'measurements': [
+            {
+                'name': p.get('name'),
+                'value': p.get('value'),
+                'unit': p.get('unit'),
+                'reference_range': p.get('reference_range'),
+                'status': p.get('status'),
+            }
+            for p in (result.get('parameters') or [])
+        ],
+        'has_original_text': bool(text and text.strip()),
+    }
+    result['ai_interpretation'] = {
+        'label': 'AI-Generated Educational Summary (Not a Confirmed Medical Diagnosis)',
+        'condition_hypothesis': result.get('condition_name'),
+        'possible_abnormalities': [
+            f"{p.get('name')}: {p.get('value')} {p.get('unit')} ({p.get('status')})"
+            for p in (result.get('parameters') or [])
+            if p.get('status') != 'Normal'
+        ] or [d.get('finding') for d in (result.get('pathological_details') or []) if d.get('status') not in ('Normal', None)],
+        'uncertain_findings': (
+            result.get('validation', {}).get('warnings')
+            or ([result.get('primary_finding')] if 'verification' in sev_low else [])
+        ),
+        'confidence_level': (
+            'low' if is_uncertain else ('high' if (result.get('parameters') or impression_line) else 'moderate')
+        ),
+        'requires_clinician_review': True,
+    }
+    limitation_txt = (
+        'Text OCR cannot substitute for diagnostic radiology image reading; no validated fracture-detection AI model is configured locally.'
+        if modality in ('xray', 'mri', 'ct_scan', 'ultrasound') else
+        'Verify all extracted numbers, units, and laboratory reference ranges against your printed report.'
+    )
+    result['uncertainty_and_safety'] = {
+        'ai_generated_notice': 'AI-assisted summary only — never treats automated analysis as a confirmed clinical diagnosis.',
+        'is_uncertain': is_uncertain,
+        'radiologist_review_required': bool(is_uncertain or modality in ('xray', 'mri', 'ct_scan', 'ultrasound')),
+        'imaging_model_configured': has_validated_radiology_model(),
+        'limitation_disclosure': limitation_txt,
+        'model_limitation': limitation_txt if modality in ('xray', 'mri', 'ct_scan', 'ultrasound') else '',
+        'recommended_action': result.get('urgency') or 'Consult a qualified clinician or radiologist.',
+    }
+
     # Attach common clinical metadata & safety disclaimer
     result['analysis_timestamp'] = datetime.utcnow().isoformat()
     result['disclaimer'] = (
         "Clinical Decision Support & Educational Visualization Only. "
-        "This automated interpretation does not replace certified physician diagnosis. "
+        "This automated interpretation does not replace certified physician or radiologist diagnosis. "
         "Never self-medicate or delay emergency care based on automated analysis."
     )
 

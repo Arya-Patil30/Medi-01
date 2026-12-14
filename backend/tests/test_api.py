@@ -1130,3 +1130,396 @@ def test_direction_aware_clinical_accuracy_and_non_medical_rejection(client):
     assert rep_doc['severity'] == 'Verification Needed'
 
 
+# ==============================================================================
+# 21. Comprehensive Safety, Anatomy Validation, Format & Multi-Page PDF Suite
+# ==============================================================================
+
+def _build_synthetic_xray(kind: str):
+    """Creates synthetic monochrome radiograph images matching clinical projection geometries."""
+    from PIL import Image, ImageDraw
+    import io
+
+    if kind == 'hand':
+        img = Image.new('RGB', (240, 240), (10, 10, 10))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([(88, 138), (152, 225)], fill=(185, 185, 185))
+        for x in (40, 78, 118, 158, 198):
+            draw.line([(120, 148), (x, 28)], fill=(220, 220, 220), width=8)
+        return img
+    if kind == 'foot':
+        img = Image.new('RGB', (160, 360), (8, 8, 8))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([(52, 10), (76, 155)], fill=(200, 200, 200))
+        draw.rectangle([(98, 15), (112, 160)], fill=(215, 215, 215))
+        draw.rectangle([(48, 160), (115, 235)], fill=(195, 195, 195))
+        for x in (20, 48, 76, 104, 132):
+            draw.line([(78, 225), (x, 345)], fill=(220, 220, 220), width=9)
+        return img
+    if kind == 'ankle':
+        img = Image.new('RGB', (160, 360), (8, 8, 8))
+        draw = ImageDraw.Draw(img)
+        draw.ellipse([(42, 165), (118, 225)], fill=(210, 20, 20))
+        draw.rectangle([(52, 10), (76, 155)], fill=(200, 200, 200))
+        draw.rectangle([(98, 15), (112, 160)], fill=(215, 215, 215))
+        draw.rectangle([(48, 160), (115, 235)], fill=(195, 195, 195))
+        for x in (20, 48, 76, 104, 132):
+            draw.line([(78, 225), (x, 345)], fill=(220, 220, 220), width=9)
+        return img
+    if kind == 'wrist':
+        img = Image.new('RGB', (220, 280), (10, 10, 10))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([(78, 115), (104, 268)], fill=(205, 205, 205))
+        draw.rectangle([(120, 120), (140, 268)], fill=(200, 200, 200))
+        draw.rectangle([(50, 25), (170, 95)], fill=(210, 210, 210))
+        return img
+    # Low-contrast blurry unclear film
+    img = Image.new('RGB', (200, 200), (20, 20, 20))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse([(60, 60), (140, 140)], fill=(38, 38, 38))
+    return img
+
+
+def test_anatomical_region_accuracy_hand_foot_ankle_wrist_normal_unclear(client):
+    """Covers Requirements 1-6: Hand, Foot, Ankle, Wrist, Normal Hand (no fake fracture), and Unclear X-ray."""
+    import io
+
+    # 1. Hand fracture X-ray -> must identify HAND, never FOOT/ANKLE
+    hand_buf = io.BytesIO()
+    _build_synthetic_xray('hand').save(hand_buf, format='PNG')
+    hand_buf.seek(0)
+    res_hand = client.post(
+        '/api/reports/upload',
+        data={'file': (hand_buf, 'hand_fracture_scan.png')},
+        content_type='multipart/form-data',
+    )
+    assert res_hand.status_code == 200
+    rep_hand = res_hand.get_json()['report']
+    assert rep_hand['bone_part'] == 'hand'
+    assert rep_hand['bone_part'] not in ('foot', 'ankle')
+    assert 'foot' not in rep_hand['condition_name'].lower()
+    assert 'ankle' not in rep_hand['condition_name'].lower()
+    assert rep_hand['validation']['status'] in ('passed', 'passed_with_warnings')
+
+    # 2. Foot fracture X-ray -> must identify FOOT
+    foot_buf = io.BytesIO()
+    _build_synthetic_xray('foot').save(foot_buf, format='PNG')
+    foot_buf.seek(0)
+    res_foot = client.post(
+        '/api/reports/upload',
+        data={'file': (foot_buf, 'foot_xray.png'), 'text': 'X-ray Foot AP/Lat: 5th metatarsal fracture'},
+        content_type='multipart/form-data',
+    )
+    assert res_foot.status_code == 200
+    rep_foot = res_foot.get_json()['report']
+    assert rep_foot['bone_part'] == 'foot'
+    assert 'foot' in rep_foot['condition_name'].lower()
+
+    # 3. Ankle X-ray -> must identify ANKLE
+    ankle_buf = io.BytesIO()
+    _build_synthetic_xray('ankle').save(ankle_buf, format='PNG')
+    ankle_buf.seek(0)
+    res_ankle = client.post(
+        '/api/reports/upload',
+        data={'file': (ankle_buf, 'ankle_mortise.png')},
+        content_type='multipart/form-data',
+    )
+    assert res_ankle.status_code == 200
+    rep_ankle = res_ankle.get_json()['report']
+    assert rep_ankle['bone_part'] == 'ankle'
+    assert 'ankle' in rep_ankle['condition_name'].lower()
+
+    # 4. Wrist X-ray -> must identify WRIST
+    wrist_buf = io.BytesIO()
+    _build_synthetic_xray('wrist').save(wrist_buf, format='PNG')
+    wrist_buf.seek(0)
+    res_wrist = client.post(
+        '/api/reports/upload',
+        data={'file': (wrist_buf, 'wrist_ap.png'), 'text': 'Distal radius wrist X-ray: scaphoid fracture suspected'},
+        content_type='multipart/form-data',
+    )
+    assert res_wrist.status_code == 200
+    rep_wrist = res_wrist.get_json()['report']
+    assert rep_wrist['bone_part'] == 'wrist'
+    assert 'wrist' in rep_wrist['condition_name'].lower()
+
+    # 5. Normal hand X-ray -> must NEVER invent a fracture
+    norm_buf = io.BytesIO()
+    _build_synthetic_xray('hand').save(norm_buf, format='PNG')
+    norm_buf.seek(0)
+    res_norm = client.post(
+        '/api/reports/upload',
+        data={
+            'file': (norm_buf, 'normal_hand_scan.png'),
+            'text': 'Normal Hand X-Ray. Bones are intact. No acute fracture or dislocation seen.',
+        },
+        content_type='multipart/form-data',
+    )
+    assert res_norm.status_code == 200
+    rep_norm = res_norm.get_json()['report']
+    assert rep_norm['severity'] == 'Normal'
+    assert 'Normal' in rep_norm['condition_name']
+    assert 'no fracture' in rep_norm['condition_name'].lower()
+
+    # 6. Unclear / low-contrast X-ray -> must request radiologist review & not guess
+    unclear_buf = io.BytesIO()
+    _build_synthetic_xray('unclear').save(unclear_buf, format='PNG')
+    unclear_buf.seek(0)
+    res_unclear = client.post(
+        '/api/reports/upload',
+        data={'file': (unclear_buf, 'blurry_scan.png'), 'modality': 'xray'},
+        content_type='multipart/form-data',
+    )
+    assert res_unclear.status_code == 200
+    rep_unclear = res_unclear.get_json()['report']
+    assert rep_unclear['severity'] == 'Verification Needed'
+    assert 'Unable to confidently identify the anatomical region' in rep_unclear['condition_name']
+    assert rep_unclear['uncertainty_and_safety']['radiologist_review_required'] is True
+
+
+def test_independent_anatomical_validation_blocks_hand_foot_mismatch():
+    """Requirement 6: Independent validation layer blocks contradictory anatomy (hand image -> foot fracture)."""
+    from services.validation_service import validate_radiology_output
+
+    contradictory = {
+        'modality': 'xray',
+        'condition_name': 'Bone Fracture (Foot / Ankle)',
+        'affected_organ': 'bones',
+        'organ_display': 'Foot / Ankle Bones',
+        'bone_part': 'foot',
+        'anatomical_region': 'foot',
+        'severity': 'Severe',
+        'primary_finding': 'Suspected foot metatarsal fracture.',
+        'simple_explanation': {'en': 'Foot fracture suspected.', 'hi': '', 'mr': ''},
+        'pathological_details': [{'region': 'Foot', 'finding': 'Metatarsal break', 'status': 'Abnormal'}],
+    }
+    validated = validate_radiology_output(
+        contradictory,
+        visual_anatomy={'region': 'hand', 'confidence': 0.85, 'confidence_label': 'high'},
+        text='',
+        filename='xray_upload.png',
+        is_radiograph=True,
+    )
+    assert validated['validation']['status'] == 'failed_blocked'
+    assert validated['validation']['action'] == 'BLOCK_AND_ESCALATE'
+    assert validated['severity'] == 'Verification Needed'
+    assert 'foot' not in validated['condition_name'].lower()
+    assert 'Unable to confidently identify the anatomical region' in validated['condition_name']
+
+
+def test_supported_image_formats_jpg_jpeg_png_webp(client):
+    """Covers Requirements 7-10: JPG, JPEG, PNG, and WEBP image uploads all decode & analyze cleanly."""
+    import io
+    img = _build_synthetic_xray('hand')
+
+    for ext, pil_fmt, mime in [
+        ('jpg', 'JPEG', 'image/jpeg'),
+        ('jpeg', 'JPEG', 'image/jpeg'),
+        ('png', 'PNG', 'image/png'),
+        ('webp', 'WEBP', 'image/webp'),
+    ]:
+        buf = io.BytesIO()
+        img.save(buf, format=pil_fmt)
+        buf.seek(0)
+        res = client.post(
+            '/api/reports/upload',
+            data={'file': (buf, f'scan_upload.{ext}', mime)},
+            content_type='multipart/form-data',
+        )
+        assert res.status_code == 200, f"Failed for .{ext}: {res.get_json()}"
+        rep = res.get_json()['report']
+        assert rep['modality'] == 'xray'
+        assert rep['bone_part'] == 'hand'
+        assert rep['file_info']['format'] == ext.upper()
+
+
+def _build_digital_pdf_bytes(pages_lines):
+    """Builds a valid multi-page PDF-1.4 document with extractable Helvetica text using pure stdlib."""
+    import io
+    def _pdf_esc(s: str) -> str:
+        return s.replace('\\', '\\\\').replace('(', '\\(').replace(')', '\\)')
+
+    objects = []
+    # 1: Catalog, 2: Pages, 3: Font
+    objects.append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    page_ids = []
+    next_id = 4
+    page_objs = []
+    for lines in pages_lines:
+        page_id = next_id
+        content_id = next_id + 1
+        next_id += 2
+        page_ids.append(f"{page_id} 0 R")
+        stream_parts = ["BT", "/F1 11 Tf", "40 750 Td", "16 TL"]
+        for line in lines:
+            stream_parts.append(f"({_pdf_esc(line)}) Tj T*")
+        stream_parts.append("ET")
+        stream_bytes = "\n".join(stream_parts).encode('latin-1', errors='replace')
+        page_objs.append(
+            f"{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            f"/Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>\nendobj\n"
+        )
+        page_objs.append(
+            f"{content_id} 0 obj\n<< /Length {len(stream_bytes)} >>\nstream\n"
+            + stream_bytes.decode('latin-1')
+            + "\nendstream\nendobj\n"
+        )
+
+    objects.append(f"2 0 obj\n<< /Type /Pages /Kids [{' '.join(page_ids)}] /Count {len(page_ids)} >>\nendobj\n")
+    objects.append("3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
+    objects.extend(page_objs)
+
+    buf = io.BytesIO()
+    buf.write(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objects:
+        offsets.append(buf.tell())
+        buf.write(obj.encode('latin-1'))
+    xref_pos = buf.tell()
+    buf.write(f"xref\n0 {len(objects) + 1}\n".encode('latin-1'))
+    buf.write(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        buf.write(f"{off:010d} 00000 n \n".encode('latin-1'))
+    buf.write(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode('latin-1'))
+    return buf.getvalue()
+
+
+def test_pdf_digital_scanned_multipage_dr_lal_corrupted_and_unsupported(client, tmp_path):
+    """Covers Requirements 11-16: Digital PDF, Scanned PDF, Multi-page PDF, Dr Lal PathLabs PDF, Corrupted PDF, Unsupported."""
+    import io
+    import pypdf
+    from PIL import Image, ImageDraw
+
+    # 11 & 13 & 14: Multi-page Dr Lal PathLabs digital PDF (3 pages preserving order & all values)
+    pdf_bytes = _build_digital_pdf_bytes([
+        [
+            "Dr Lal PathLabs",
+            "Patient Name: Test Record",
+            "Exam Date: 12/10/2026",
+            "Hemoglobin: 11.2 g/dL (13.0 - 17.0) Low",
+        ],
+        [
+            "Dr Lal PathLabs - Page 2 Biochemistry",
+            "Glucose Fasting: 142 mg/dL (70.0 - 100.0) High",
+            "Creatinine: 1.8 mg/dL (0.7 - 1.3) High",
+        ],
+        [
+            "Dr Lal PathLabs - Page 3 Thyroid Profile",
+            "TSH: 8.4 uIU/mL (0.45 - 4.50) High",
+            "Impression: Anemia, elevated glucose, creatinine and TSH.",
+        ],
+    ])
+
+    res_pdf = client.post(
+        '/api/reports/upload',
+        data={'file': (io.BytesIO(pdf_bytes), 'dr_lal_multipage.pdf', 'application/pdf')},
+        content_type='multipart/form-data',
+    )
+    assert res_pdf.status_code == 200, res_pdf.get_json()
+    rep_pdf = res_pdf.get_json()['report']
+    assert rep_pdf['file_info']['page_count'] == 3
+    assert rep_pdf['file_info']['pages_processed'] == 3
+    assert rep_pdf['file_info']['digital_pages'] == [1, 2, 3]
+    param_keys = {p['key'] for p in rep_pdf['parameters']}
+    assert {'hemoglobin', 'glucose_fasting', 'creatinine', 'tsh'}.issubset(param_keys), param_keys
+    assert rep_pdf['extracted_report_data']['metadata'].get('laboratory_or_hospital') == 'Dr Lal PathLabs'
+    assert rep_pdf['extracted_report_data']['metadata'].get('examination_date') == '12/10/2026'
+    assert len(rep_pdf['extracted_report_data']['impressions_in_report']) == 1
+
+    # 12: Scanned (image-only) PDF built with Pillow invokes OCR / page processing pipeline cleanly
+    scan_img = Image.new('RGB', (700, 260), (255, 255, 255))
+    sdraw = ImageDraw.Draw(scan_img)
+    sdraw.text((25, 35), "Dr Lal PathLabs\nHemoglobin: 10.5 g/dL (12.0 - 16.0)\nGlucose Fasting: 138 mg/dL (70 - 100)", fill=(15, 15, 15))
+    scanned_buf = io.BytesIO()
+    scan_img.save(scanned_buf, format='PDF')
+    scanned_bytes = scanned_buf.getvalue()
+
+    res_scanned = client.post(
+        '/api/reports/upload',
+        data={'file': (io.BytesIO(scanned_bytes), 'scanned_lab.pdf', 'application/pdf')},
+        content_type='multipart/form-data',
+    )
+    assert res_scanned.status_code == 200
+    rep_scanned = res_scanned.get_json()['report']
+    assert rep_scanned['file_info']['page_count'] == 1
+    assert rep_scanned['file_info']['ocr_pages'] == [1]
+
+    # 15a: Corrupted PDF must return HTTP 400 with explicit readable error (never fake analysis)
+    res_corrupt = client.post(
+        '/api/reports/upload',
+        data={'file': (io.BytesIO(b'%PDF-1.4\nNOT_A_VALID_PDF_STREAM_CORRUPTED'), 'broken_report.pdf', 'application/pdf')},
+        content_type='multipart/form-data',
+    )
+    assert res_corrupt.status_code == 400
+    assert 'corrupt' in res_corrupt.get_json()['message'].lower() or 'unreadable' in res_corrupt.get_json()['message'].lower()
+
+    # 15b: Password-protected PDF must return HTTP 400 explaining password protection
+    base_reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
+    enc_writer = pypdf.PdfWriter()
+    enc_writer.add_page(base_reader.pages[0])
+    enc_writer.encrypt("secret")
+    enc_buf = io.BytesIO()
+    enc_writer.write(enc_buf)
+    enc_bytes = enc_buf.getvalue()
+    res_enc = client.post(
+        '/api/reports/upload',
+        data={'file': (io.BytesIO(enc_bytes), 'locked_report.pdf', 'application/pdf')},
+        content_type='multipart/form-data',
+    )
+    assert res_enc.status_code == 400
+    assert 'password' in res_enc.get_json()['message'].lower()
+
+    # 16: Unsupported file format must return HTTP 400 even if auxiliary text is sent
+    res_unsup = client.post(
+        '/api/reports/upload',
+        data={'file': (io.BytesIO(b'MZ\x90\x00binarypayload'), 'malware.exe', 'application/octet-stream')},
+        content_type='multipart/form-data',
+    )
+    assert res_unsup.status_code == 400
+    assert 'unsupported' in res_unsup.get_json()['message'].lower()
+
+
+def test_sequential_uploads_zero_cross_contamination(client):
+    """Covers Requirements 17-18: Sequential uploads (Foot -> Hand X-ray; Blood Lab -> X-ray) never contaminate each other."""
+    import io
+
+    foot_buf = io.BytesIO()
+    _build_synthetic_xray('foot').save(foot_buf, format='PNG')
+    foot_buf.seek(0)
+    r1 = client.post(
+        '/api/reports/upload',
+        data={'file': (foot_buf, 'upload_1.png'), 'text': 'Foot X-ray: 5th metatarsal fracture'},
+        content_type='multipart/form-data',
+    )
+    assert r1.status_code == 200
+    rep1 = r1.get_json()['report']
+    assert rep1['bone_part'] == 'foot'
+
+    hand_buf = io.BytesIO()
+    _build_synthetic_xray('hand').save(hand_buf, format='PNG')
+    hand_buf.seek(0)
+    r2 = client.post(
+        '/api/reports/upload',
+        data={'file': (hand_buf, 'upload_2.png')},
+        content_type='multipart/form-data',
+    )
+    assert r2.status_code == 200
+    rep2 = r2.get_json()['report']
+    assert rep2['bone_part'] == 'hand'
+    assert rep2['bone_part'] not in ('foot', 'ankle')
+    assert 'foot' not in rep2['condition_name'].lower()
+    assert rep2['request_analysis_id'] != rep1['request_analysis_id']
+    assert len(rep2['parameters']) == 0
+
+    r3 = client.post(
+        '/api/reports/upload',
+        data={'text': 'Hemoglobin: 9.8 g/dL (13.0 - 17.0)\nCholesterol: 265 mg/dL (< 200)'},
+        content_type='multipart/form-data',
+    )
+    assert r3.status_code == 200
+    rep3 = r3.get_json()['report']
+    assert rep3['modality'] == 'blood_test'
+    assert rep3.get('bone_part') is None
+    assert len(rep3['parameters']) >= 2
+
+
+

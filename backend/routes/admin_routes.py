@@ -497,6 +497,8 @@ def upload_report_for_patient(current_user):
     filename_hint = title or ""
     is_radiograph = False
     visual_bone_part = None
+    visual_anatomy = None
+    file_info = None
 
     # If scenario_id provided, load authentic clinical scenario data
     if scenario_id and scenario_id in DEMO_SCENARIOS:
@@ -509,20 +511,48 @@ def upload_report_for_patient(current_user):
         file_path = f"admin_loaded_{scenario['filename']}"
 
     elif file:
-        from routes.report_routes import is_radiograph_image, infer_xray_bone_part_from_image
-        filename = f"admin_loaded_patient_{patient_id}_{secure_filename(file.filename)}"
+        from services.radiology_service import is_radiograph_image, detect_radiograph_anatomy_v2
+        from services.ocr_service import extract_text_from_file_detailed
+        import uuid
+        filename = f"admin_loaded_patient_{patient_id}_{uuid.uuid4().hex[:8]}_{secure_filename(file.filename)}"
         full_path = os.path.join(current_app.config['UPLOAD_FOLDER'], filename)
         os.makedirs(current_app.config['UPLOAD_FOLDER'], exist_ok=True)
         file.save(full_path)
         file_path = filename
         filename_hint = f"{file.filename} {title or ''}".strip()
-        is_radiograph = is_radiograph_image(full_path)
-        if is_radiograph and not bone_part_hint:
-            visual_bone_part = infer_xray_bone_part_from_image(full_path)
 
-        file_text = extract_text_from_file(full_path)
-        if file_text and not file_text.startswith("Error"):
+        ocr_detail = extract_text_from_file_detailed(full_path)
+        if ocr_detail.get('error'):
+            try:
+                if os.path.exists(full_path):
+                    os.remove(full_path)
+            except Exception:
+                pass
+            return jsonify({
+                'error': ocr_detail.get('error_code') or 'File Processing Error',
+                'message': ocr_detail.get('message') or ocr_detail.get('error'),
+            }), 400
+
+        is_radiograph = is_radiograph_image(full_path)
+        if is_radiograph:
+            visual_anatomy = detect_radiograph_anatomy_v2(full_path)
+            reg = visual_anatomy.get('region')
+            if not bone_part_hint and reg and reg != 'uncertain':
+                visual_bone_part = reg
+
+        file_text = ocr_detail.get('text') or ''
+        if file_text:
             extracted_text = f"{extracted_text}\n{file_text}".strip()
+
+        file_info = {
+            'filename': file.filename,
+            'format': ocr_detail.get('file_format') or os.path.splitext(file.filename or '')[1].lstrip('.').upper(),
+            'page_count': ocr_detail.get('page_count', 1),
+            'pages_processed': ocr_detail.get('pages_processed', 1),
+            'digital_pages': ocr_detail.get('digital_pages', 0),
+            'ocr_pages': ocr_detail.get('ocr_pages', 0),
+            'size_bytes': os.path.getsize(full_path) if os.path.exists(full_path) else 0,
+        }
 
     # Process through Medical AI Service
     analysis = process_medical_report(
@@ -532,7 +562,9 @@ def upload_report_for_patient(current_user):
         manual_data=manual_dict,
         is_radiograph=is_radiograph,
         bone_part_hint=bone_part_hint,
-        visual_bone_part=visual_bone_part
+        visual_bone_part=visual_bone_part,
+        visual_anatomy=visual_anatomy,
+        file_info=file_info,
     )
 
     detected_modality = analysis.get('modality', modality or 'blood_test')

@@ -265,7 +265,9 @@ class MedicalReport(db.Model):
                 'specialist_reason', 'urgency', 'recommended_organ_3d', 'modality_display',
                 'care_level', 'consultation_window', 'severity_tier',
                 'severity_triage', 'emergency_notice', 'suggested_doctors',
-                'bone_part', 'organ_display'
+                'bone_part', 'canvas_bone_part', 'anatomical_region', 'organ_display',
+                'radiology_assessment', 'validation', 'extracted_report_data',
+                'ai_interpretation', 'uncertainty_and_safety', 'file_info', 'request_analysis_id'
             ]:
                 if key in full_analysis and key not in data:
                     data[key] = full_analysis[key]

@@ -1,6 +1,6 @@
 export const MAX_REPORT_FILE_BYTES = 16 * 1024 * 1024;
-const IMAGE_COMPRESS_THRESHOLD_BYTES = 750 * 1024;
-const MAX_IMAGE_DIMENSION = 1600;
+const IMAGE_COMPRESS_THRESHOLD_BYTES = 2.5 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION = 2048;
 
 const IMAGE_EXTENSIONS = new Set([
   'png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff', 'heic', 'heif'
@@ -148,11 +148,12 @@ export async function prepareReportFileForUpload(file) {
 
     if (needsResizeOrConvert) {
       try {
-        const compressed = await renderNormalizedJpeg(file, MAX_IMAGE_DIMENSION, 0.88);
+        // High quality 0.93 preserves subtle cortical bone hairline edges on X-rays
+        const compressed = await renderNormalizedJpeg(file, MAX_IMAGE_DIMENSION, 0.93);
         if (compressed.size <= MAX_REPORT_FILE_BYTES) {
           return compressed;
         }
-        const smaller = await renderNormalizedJpeg(file, 1280, 0.78);
+        const smaller = await renderNormalizedJpeg(file, 1600, 0.85);
         if (smaller.size <= MAX_REPORT_FILE_BYTES) {
           return smaller;
         }

@@ -204,12 +204,15 @@ def resolve_severity_specialist_text(
         }
 
     if sev_key == 'verification':
+        is_imaging_or_specific = (affected_organ or 'general').lower() != 'general' or 'radiologist' in (default_specialist or '').lower()
         return {
-            'specialist_recommended': 'General Physician (Report Review)',
-            'specialist_qualification': 'MBBS / MD (General Medicine)',
+            'specialist_recommended': default_specialist if (is_imaging_or_specific and default_specialist) else 'General Physician (Report Review)',
+            'specialist_qualification': default_qualification if is_imaging_or_specific else 'MBBS / MD (General Medicine)',
             'specialist_reason': (
-                'Have a General Physician review the physical report or enter numeric values manually '
-                'for severity-stratified specialist matching.'
+                default_reason if (is_imaging_or_specific and default_reason) else (
+                    'Have a General Physician review the physical report or enter numeric values manually '
+                    'for severity-stratified specialist matching.'
+                )
             ),
             'care_level': profile['care_level'],
             'consultation_window': profile['consultation_window'],

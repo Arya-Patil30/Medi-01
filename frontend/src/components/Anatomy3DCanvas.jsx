@@ -47,7 +47,23 @@ const ORGAN_CAMERA_PRESETS = {
 
 function detectTargetBonePart(pathologyData) {
   if (!pathologyData) return null;
-  if (pathologyData.bone_part) return pathologyData.bone_part;
+  const rawPart = pathologyData.canvas_bone_part || pathologyData.bone_part;
+  if (rawPart) {
+    const p = String(rawPart).trim().toLowerCase();
+    const aliasMap = {
+      wrist: 'forearm',
+      fingers: 'hand',
+      palm: 'hand',
+      ankle: 'foot',
+      toes: 'foot',
+      elbow: 'arm',
+      shoulder: 'arm',
+      pelvis: 'femur',
+      chest: 'ribs',
+      uncertain: 'general',
+    };
+    return aliasMap[p] || p;
+  }
 
   const detailsStr = Array.isArray(pathologyData.pathological_details)
     ? pathologyData.pathological_details.map(d => `${d.region || ''} ${d.finding || ''}`).join(' ')
@@ -2370,7 +2386,7 @@ export default function Anatomy3DCanvas({
 
   useEffect(() => {
     setManualBoneSelection({ part: null, isLeft: false });
-  }, [pathologyData?.bone_part, pathologyData?.condition_name, pathologyData?.organ_display]);
+  }, [pathologyData?.canvas_bone_part, pathologyData?.bone_part, pathologyData?.condition_name, pathologyData?.organ_display]);
 
   const detectedBonePart = effectiveOrgan === 'bones' && hasActiveProblem ? detectTargetBonePart(pathologyData) : null;
   const targetBonePart = effectiveOrgan === 'bones' ? (manualBoneSelection.part || detectedBonePart) : null;

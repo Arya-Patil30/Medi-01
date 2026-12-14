@@ -3,7 +3,7 @@ import { useLocation, useParams, Link, useNavigate } from 'react-router-dom';
 import {
   Upload, FileText, CheckCircle2, AlertTriangle, AlertCircle,
   FileCheck, ShieldAlert, Sparkles, RefreshCw, Info, ArrowUpRight,
-  ArrowDownRight, Eye, Volume2, VolumeX, Printer, Sliders,
+  ArrowDownRight, Eye, Volume2, VolumeX, Printer, Download, Sliders,
   Stethoscope, HeartPulse, Clipboard, ChevronRight, Activity, X,
   MapPin, Star, Calendar, Clock, Phone, Award, Navigation, Plus
 } from 'lucide-react';
@@ -100,8 +100,17 @@ export default function ReportAnalyzer() {
       const file = e.target.files[0];
       setSelectedFile(file);
       setErrorMsg('');
-      // Clear stale lab values when choosing a new document so imaging scans aren't overridden
+      // Clear previous report state completely so prior uploads never contaminate new analyses
+      setAnalysisResult(null);
+      setSuggestedDoctors([]);
+      setSeverityTriage(null);
+      setEmergencyNotice(null);
+      setHighlightedOrgan('general');
+      setUploadModality('');
+      setUploadBonePart('');
+      try { sessionStorage.removeItem('current_analyzed_report'); } catch {}
       setManualForm(EMPTY_MANUAL_FORM);
+      setCustomParams([]);
       setReportTitle((file.name || 'Medical Report').replace(/\.[^/.]+$/, ''));
       if (file.type && file.type.startsWith('image/')) {
         const previewUrl = URL.createObjectURL(file);
@@ -315,6 +324,60 @@ export default function ReportAnalyzer() {
     setErrorMsg('');
   };
 
+  const handleDownloadReport = () => {
+    if (!analysisResult) return;
+    const comp = analysisResult?.comprehensive_explanation?.[language] || analysisResult?.comprehensive_explanation?.en;
+    const fInfo = analysisResult?.file_info;
+    const lines = [
+      'MEDIKIOSK DIAGNOSTIC REPORT SUMMARY (EDUCATIONAL AI ASSISTANCE)',
+      '====================================================================',
+      `Analysis ID: ${analysisResult.request_analysis_id || analysisResult.id || 'N/A'}`,
+      `Uploaded File: ${fInfo?.filename || analysisResult.title || 'Uploaded Document'}`,
+      `File Format: ${fInfo?.format || 'N/A'} | Pages Processed: ${fInfo?.pages_processed || 1}`,
+      `Detected Category: ${analysisResult.modality_display || analysisResult.modality || 'N/A'}`,
+      `Detected Anatomical Region: ${analysisResult.organ_display || analysisResult.anatomical_region || analysisResult.affected_organ || 'N/A'}`,
+      `Overall Status / Severity: ${analysisResult.severity || 'N/A'}`,
+      `Condition Hypothesis (AI): ${analysisResult.condition_name || 'N/A'}`,
+      '',
+      '--- EXTRACTED ORIGINAL REPORT DATA ---',
+    ];
+    const meta = analysisResult?.extracted_report_data?.metadata;
+    const labName = meta?.laboratory_or_hospital || meta?.lab_name;
+    const examDate = meta?.examination_date || meta?.exam_date;
+    if (labName) lines.push(`Laboratory / Center: ${labName}`);
+    if (examDate) lines.push(`Examination Date: ${examDate}`);
+    if (meta?.patient_name) lines.push(`Patient Reference: ${meta.patient_name}`);
+    (analysisResult?.extracted_report_data?.impressions_in_report || []).forEach(imp => {
+      lines.push(`Report Impression: ${imp}`);
+    });
+    if (Array.isArray(analysisResult.parameters) && analysisResult.parameters.length > 0) {
+      analysisResult.parameters.forEach(p => {
+        lines.push(`- ${p.name}: ${p.value} ${p.unit || ''} (Ref: ${p.reference_range || 'N/A'}) [${p.status}]`);
+      });
+    } else {
+      lines.push('- No structured numerical lab biomarkers extracted.');
+    }
+    lines.push('', '--- AI-GENERATED EDUCATIONAL EXPLANATION (NOT A MEDICAL DIAGNOSIS) ---');
+    lines.push(`Primary Summary: ${analysisResult.primary_finding || 'N/A'}`);
+    if (comp?.what_happened) lines.push(`Explanation: ${comp.what_happened}`);
+    lines.push(`Recommended Specialist: ${analysisResult.specialist_recommended || 'General Physician'}`);
+    if (analysisResult?.uncertainty_and_safety?.model_limitation) {
+      lines.push('', `Safety & Model Limitation Notice: ${analysisResult.uncertainty_and_safety.model_limitation}`);
+    }
+    lines.push('', `Disclaimer: ${analysisResult.disclaimer || 'Educational overview only. Consult a qualified clinician.'}`);
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safeStem = (fInfo?.filename || analysisResult.title || 'medikiosk_report').replace(/[^a-z0-9_-]+/gi, '_').slice(0, 48);
+    a.download = `${safeStem}_summary.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   // File Upload & OCR Analysis
   const handleUploadAndAnalyze = async (e) => {
     e.preventDefault();
@@ -326,6 +389,11 @@ export default function ReportAnalyzer() {
     const startTime = performance.now();
     setIsAnalyzing(true);
     setErrorMsg('');
+    setAnalysisResult(null);
+    setSuggestedDoctors([]);
+    setSeverityTriage(null);
+    setEmergencyNotice(null);
+    try { sessionStorage.removeItem('current_analyzed_report'); } catch {}
     setUploadStatusText('Preparing & optimizing document for mobile/desktop analysis...');
     setFirebaseUploadInfo(null);
     setFirestoreDocInfo(null);
@@ -665,6 +733,7 @@ export default function ReportAnalyzer() {
     affected_organ: primaryOrgan,
     organ_display: matchesPrimaryReportOrgan ? (localizedReport?.organ_display || analysisResult?.organ_display) : activeOrganInfo.en,
     bone_part: matchesPrimaryReportOrgan || primaryOrgan === 'bones' ? analysisResult?.bone_part : null,
+    canvas_bone_part: matchesPrimaryReportOrgan || primaryOrgan === 'bones' ? analysisResult?.canvas_bone_part : null,
     severity: organSeverity,
     simple_explanation: analysisResult?.simple_explanation || analysisResult?.multilingual_summary,
     specialist_recommended: localizedReport?.specialist_recommended || analysisResult?.specialist_recommended || 'General Physician',
@@ -719,14 +788,24 @@ export default function ReportAnalyzer() {
               ))}
             </div>
             {analysisResult && (
-              <button
-                type="button"
-                onClick={handleClearAnalysis}
-                className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition-all"
-              >
-                <RefreshCw className="w-4 h-4 text-slate-600" />
-                <span>{tr('Upload New Report', 'नई रिपोर्ट अपलोड करें', 'नवीन अहवाल अपलोड करा')}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleDownloadReport}
+                  className="flex items-center gap-1.5 px-3.5 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{tr('Download Report', 'रिपोर्ट डाउनलोड करें', 'अहवाल डाउनलोड करा')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearAnalysis}
+                  className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition-all"
+                >
+                  <RefreshCw className="w-4 h-4 text-slate-600" />
+                  <span>{tr('Upload New Report', 'नई रिपोर्ट अपलोड करें', 'नवीन अहवाल अपलोड करा')}</span>
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -829,6 +908,7 @@ export default function ReportAnalyzer() {
                     <option value="">{tr('Auto-Detect (Smart AI)', 'स्वचालित पहचान (Smart AI)', 'स्वयंचलित ओळख (Smart AI)')}</option>
                     <option value="xray">{tr('X-Ray / Bone Fracture Scan', 'एक्स-रे / हड्डी फ्रैक्चर स्कैन', 'एक्स-रे / हाडांचे फ्रॅक्चर स्कॅन')}</option>
                     <option value="blood_test">{tr('Blood Test / Lab Biomarker Report', 'ब्लड टेस्ट / लैब रिपोर्ट', 'रक्त तपासणी / लॅब अहवाल')}</option>
+                    <option value="urine_test">{tr('Urine Routine / Pathology Report', 'यूरिन जांच / पैथोलॉजी रिपोर्ट', 'लघवी तपासणी / पॅथॉलॉजी अहवाल')}</option>
                     <option value="mri">{tr('MRI Scan', 'एमआरआई (MRI) स्कैन', 'एमआरआय (MRI) स्कॅन')}</option>
                     <option value="ct_scan">{tr('CT Scan', 'सीटी (CT) स्कैन', 'सीटी (CT) स्कॅन')}</option>
                     <option value="ultrasound">{tr('Ultrasound (USG)', 'अल्ट्रासाउंड (सोनोग्राफी)', 'सोनोग्राफी (Ultrasound)')}</option>
@@ -848,15 +928,22 @@ export default function ReportAnalyzer() {
                     >
                       <option value="">{tr('Auto-Detect from Scan Text / Image', 'स्कैन इमेज से स्वचालित पहचान', 'स्कॅन फोटोवरून स्वयंचलित ओळख')}</option>
                       <option value="thumb">{tr('Thumb (1st Metacarpal / Phalanx)', 'अंगूठा (1st Metacarpal)', 'अंगठा (Thumb)')}</option>
-                      <option value="hand">{tr('Hand / Fingers (Metacarpals & Phalanges)', 'हाथ / उंगलियां (Metacarpals)', 'हात / बोटे (मेटाकार्पल्स)')}</option>
-                      <option value="forearm">{tr('Wrist / Forearm (Radius & Ulna)', 'कलाई / अग्रबाहु (Radius & Ulna)', 'मनगट / हात (रेडियस व अल्ना)')}</option>
-                      <option value="arm">{tr('Upper Arm / Shoulder (Humerus & Clavicle)', 'ऊपरी बांह / कंधा (Humerus)', 'दंड / खांदा (ह्युमरस)')}</option>
+                      <option value="hand">{tr('Hand / Palm / Metacarpals', 'हाथ / हथेली (Metacarpals)', 'हात / तळहात (Hand)')}</option>
+                      <option value="fingers">{tr('Fingers (Phalanges)', 'उंगलियां (Phalanges)', 'बोटे (Fingers)')}</option>
+                      <option value="wrist">{tr('Wrist (Carpals / Distal Radius)', 'कलाई (Wrist / Carpals)', 'मनगट (Wrist)')}</option>
+                      <option value="forearm">{tr('Forearm (Radius & Ulna)', 'अग्रबाहु (Radius & Ulna)', 'अग्रबाहू (Forearm)')}</option>
+                      <option value="elbow">{tr('Elbow Joint', 'कोहनी (Elbow)', 'कोपर (Elbow)')}</option>
+                      <option value="shoulder">{tr('Shoulder / Clavicle', 'कंधा / कॉलरबोन', 'खांदा / कॉलरबोन')}</option>
+                      <option value="arm">{tr('Upper Arm (Humerus)', 'ऊपरी बांह (Humerus)', 'दंड (Humerus)')}</option>
                       <option value="femur">{tr('Femur / Thigh Bone', 'जांघ की हड्डी (Femur)', 'मांडीचे हाड (फीमर)')}</option>
+                      <option value="pelvis">{tr('Pelvis / Hip Joint', 'श्रोणि / कूल्हे (Pelvis / Hip)', 'ओटीपोट / खुबा (Pelvis)')}</option>
                       <option value="knee">{tr('Knee Joint (Patella)', 'घुटने का जोड़ (Knee)', 'गुडघ्याचा सांधा (Knee)')}</option>
                       <option value="lower_leg">{tr('Lower Leg / Shin (Tibia & Fibula)', 'निचला पैर (Tibia & Fibula)', 'नडगी / पाय (टिबिया व फिबुला)')}</option>
-                      <option value="foot">{tr('Foot / Ankle Bones', 'पैर / टखना (Foot & Ankle)', 'पाऊल / घोटा (Foot & Ankle)')}</option>
+                      <option value="ankle">{tr('Ankle Joint (Malleoli / Talus)', 'टखना (Ankle)', 'घोटा (Ankle)')}</option>
+                      <option value="foot">{tr('Foot / Metatarsals / Toes', 'पैर / पंजा (Foot)', 'पाऊल / बोटे (Foot)')}</option>
                       <option value="spine">{tr('Spine / Vertebrae', 'रीढ़ की हड्डी (Spine)', 'पाठीचा कणा (Spine)')}</option>
-                      <option value="ribs">{tr('Ribs / Chest Cage', 'पसलियां / छाती का पिंजरा', 'बरगड्या / छातीचा सांगाडा')}</option>
+                      <option value="chest">{tr('Chest / Thorax / Lungs', 'छाती / फेफड़े (Chest)', 'छाती / फुफ्फुसे (Chest)')}</option>
+                      <option value="ribs">{tr('Ribs / Sternum', 'पसलियां (Ribs)', 'बरगड्या (Ribs)')}</option>
                       <option value="skull">{tr('Skull / Jaw', 'खोपड़ी / जबड़ा', 'कवटी / जबडा')}</option>
                     </select>
                   </div>
@@ -1426,6 +1513,62 @@ export default function ReportAnalyzer() {
         {analysisResult && (
           <div id="analysis-results-section" className="space-y-6 animate-in fade-in duration-300">
             
+            {/* Document Metadata & Safety Verification Strip */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs shadow-xs">
+              <div className="flex flex-wrap items-center gap-2.5">
+                {analysisResult.file_info?.filename && (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 font-bold">
+                    <FileText className="w-3.5 h-3.5 text-teal-600" />
+                    <span className="truncate max-w-[200px]">{analysisResult.file_info.filename}</span>
+                  </span>
+                )}
+                {analysisResult.file_info?.format && (
+                  <span className="px-2.5 py-1 rounded-lg bg-sky-50 text-sky-800 border border-sky-200 font-bold">
+                    {analysisResult.file_info.format}
+                    {analysisResult.file_info.page_count > 1 ? ` • ${analysisResult.file_info.pages_processed}/${analysisResult.file_info.page_count} pages` : ''}
+                  </span>
+                )}
+                <span className="px-2.5 py-1 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 font-bold">
+                  {tr('Category:', 'श्रेणी:', 'प्रकार:')} {analysisResult.modality_display || analysisResult.modality}
+                </span>
+                {(analysisResult.organ_display || analysisResult.anatomical_region || analysisResult.bone_part) && (
+                  <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold">
+                    {tr('Region:', 'अंग:', 'भाग:')} {analysisResult.organ_display || analysisResult.anatomical_region || analysisResult.bone_part}
+                  </span>
+                )}
+              </div>
+              {analysisResult.upload_elapsed_sec && (
+                <span className="text-[11px] bg-teal-50 text-teal-800 px-2.5 py-1 rounded-full font-bold">
+                  ⚡ {analysisResult.upload_elapsed_sec}s
+                </span>
+              )}
+            </div>
+
+            {/* Uncertainty, Safety & Model Limitation Warning */}
+            {(analysisResult.uncertainty_and_safety?.radiologist_review_required ||
+              analysisResult.uncertainty_and_safety?.model_limitation ||
+              analysisResult.validation?.status === 'failed_blocked' ||
+              analysisResult.validation?.status === 'passed_with_warnings' ||
+              (analysisResult.severity || '').toLowerCase().includes('verification')) && (
+              <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex items-start gap-3 text-xs text-amber-950 shadow-xs">
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-black uppercase tracking-wider text-amber-900">
+                    {tr('Clinical Safety & Uncertainty Notice', 'चिकित्सा सुरक्षा एवं अनिश्चितता सूचना', 'वैद्यकीय सुरक्षा आणि मर्यादा सूचना')}
+                  </p>
+                  {analysisResult.uncertainty_and_safety?.model_limitation && (
+                    <p className="font-medium leading-relaxed">{analysisResult.uncertainty_and_safety.model_limitation}</p>
+                  )}
+                  {Array.isArray(analysisResult.validation?.warnings) && analysisResult.validation.warnings.map((w, idx) => (
+                    <p key={idx} className="font-semibold text-amber-900">&bull; {w}</p>
+                  ))}
+                  {Array.isArray(analysisResult.ai_interpretation?.uncertain_findings) && analysisResult.ai_interpretation.uncertain_findings.map((u, idx) => (
+                    <p key={`u-${idx}`} className="text-amber-800">&bull; {u}</p>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Automatic Extraction Success Banner */}
             {analysisResult.parameters && analysisResult.parameters.length > 0 && (
               <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex items-center justify-between flex-wrap gap-2 text-xs text-emerald-900 font-semibold shadow-xs">
@@ -1655,6 +1798,37 @@ export default function ReportAnalyzer() {
                       {tr('Variances:', 'असामान्य:', 'असामान्य:')} {analysisResult.parameters?.filter(p => p.status !== 'Normal').length || 0}
                     </span>
                   </div>
+
+                  {/* Extracted Report Metadata vs AI Label Separation */}
+                  {((analysisResult.extracted_report_data?.metadata &&
+                    Object.values(analysisResult.extracted_report_data.metadata).some(Boolean)) ||
+                    analysisResult.extracted_report_data?.impressions_in_report?.length > 0) ? (
+                    <div className="mt-2 p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+                      <p className="font-black uppercase tracking-wider text-slate-700 text-[10px]">
+                        {tr('Extracted Original Report Information', 'मूल रिपोर्ट से प्राप्त विवरण', 'मूळ अहवालातील माहिती')}
+                      </p>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700">
+                        {(analysisResult.extracted_report_data?.metadata?.laboratory_or_hospital || analysisResult.extracted_report_data?.metadata?.lab_name) && (
+                          <span><strong>Lab:</strong> {analysisResult.extracted_report_data.metadata.laboratory_or_hospital || analysisResult.extracted_report_data.metadata.lab_name}</span>
+                        )}
+                        {(analysisResult.extracted_report_data?.metadata?.examination_date || analysisResult.extracted_report_data?.metadata?.exam_date) && (
+                          <span><strong>Date:</strong> {analysisResult.extracted_report_data.metadata.examination_date || analysisResult.extracted_report_data.metadata.exam_date}</span>
+                        )}
+                        {analysisResult.extracted_report_data?.metadata?.patient_name && (
+                          <span><strong>Patient:</strong> {analysisResult.extracted_report_data.metadata.patient_name}</span>
+                        )}
+                      </div>
+                      {analysisResult.extracted_report_data?.impressions_in_report?.map((imp, idx) => (
+                        <p key={idx} className="text-slate-800 font-medium">
+                          <strong>{tr('Stated in Report:', 'रिपोर्ट का निष्कर्ष:', 'अहवालातील निष्कर्ष:')}</strong> {imp}
+                        </p>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  <p className="text-[11px] font-semibold text-slate-500">
+                    🤖 {analysisResult.ai_interpretation?.label || tr('AI-generated educational interpretation — requires qualified physician confirmation.', 'AI द्वारा शैक्षिक व्याख्या — डॉक्टर से पुष्टि आवश्यक।', 'AI शैक्षणिक विश्लेषण — डॉक्टरांकडून खात्री करणे आवश्यक.')}
+                  </p>
                 </div>
               </div>
             </div>

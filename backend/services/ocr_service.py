@@ -1148,6 +1148,60 @@ MEDICAL_DICTIONARY = {
         'high_advice_en': 'Elevated ratio >3.5 suggests higher arterial plaque risk; schedule physician lipid review.',
         'high_advice_hi': 'बढ़ा अनुपात धमनियों में वसा जमाव का जोखिम दिखाता है; डॉक्टर से परामर्श लें।',
         'high_advice_mr': 'वाढलेले गुणोत्तर रक्तवाहिन्यांवरील ताण दर्शवते; डॉक्टरांचा सल्ला घ्या.'
+    },
+    'urine_ph': {
+        'aliases': ['urine ph', 'reaction ph', 'ph (urine)', 'p.h.'],
+        'display_name': 'Urine pH (Reaction)',
+        'unit': 'pH',
+        'low_ref': 4.5,
+        'high_ref': 8.0,
+        'category': 'kidney',
+        'associated_organ': 'kidneys',
+        'meaning_en': 'Measures urine acidity or alkalinity controlled by kidney acid-base regulation.',
+        'meaning_hi': 'मूत्र की अम्लीयता या क्षारीयता को मापता है जो किडनी के संतुलन को दर्शाता है।',
+        'meaning_mr': 'लघवीतील आम्लता व अल्कधर्मी समतोल मोजतो.',
+        'low_advice_en': 'Acidic urine (<4.5) may occur in dehydration or high-protein metabolic stress.',
+        'low_advice_hi': 'अम्लीय पेशाब पानी की कमी से जुड़ा हो सकता है।',
+        'low_advice_mr': 'कमी pH पाण्याच्या कमतरतेमुळे होऊ शकतो.',
+        'high_advice_en': 'Alkaline urine (>8.0) can occur with urinary tract infection; clinical correlation advised.',
+        'high_advice_hi': 'क्षारीय पेशाब (>8.0) मूत्र संक्रमण का संकेत हो सकता है; डॉक्टर से मिलें।',
+        'high_advice_mr': 'वाढलेला pH लघवीतील संसर्ग दर्शवू शकतो.'
+    },
+    'urine_specific_gravity': {
+        'aliases': ['specific gravity', 'urine specific gravity', 'sp. gravity', 'sp gravity'],
+        'display_name': 'Urine Specific Gravity',
+        'unit': 'ratio',
+        'low_ref': 1.005,
+        'high_ref': 1.030,
+        'category': 'kidney',
+        'associated_organ': 'kidneys',
+        'meaning_en': 'Indicates urine concentration and how effectively kidneys conserve or excrete water.',
+        'meaning_hi': 'किडनी द्वारा पानी को संतुलित करने और मूत्र की सघनता को दर्शाता है।',
+        'meaning_mr': 'लघवीची घनता आणि मूत्रपिंडाचे जलसंतुलन दर्शवतो.',
+        'low_advice_en': 'Very dilute urine may reflect excess fluid intake or reduced concentrating ability.',
+        'low_advice_hi': 'अत्यधिक पतला पेशाब अधिक पानी पीने से हो सकता है।',
+        'low_advice_mr': 'कमी घनता जास्त पाणी पिण्यामुळे असू शकते.',
+        'high_advice_en': 'High specific gravity (>1.030) commonly reflects dehydration or glycosuria.',
+        'high_advice_hi': 'अधिक मान शरीर में पानी की कमी (डिहाइड्रेशन) दर्शाता है; पर्याप्त पानी पिएं।',
+        'high_advice_mr': 'वाढलेली घनता पाण्याची कमतरता दर्शवते; पुरेसे पाणी प्या.'
+    },
+    'urine_pus_cells': {
+        'aliases': ['pus cells', 'urine pus cells', 'leucocytes urine', 'wbc urine', 'pus cell'],
+        'display_name': 'Urine Pus Cells (WBC / HPF)',
+        'unit': '/HPF',
+        'low_ref': 0.0,
+        'high_ref': 5.0,
+        'category': 'kidney',
+        'associated_organ': 'kidneys',
+        'meaning_en': 'White blood cells observed per high-power microscopy field in urine sediment.',
+        'meaning_hi': 'पेशाब की जांच में श्वेत रक्त कोशिकाएं; बढ़ने पर यूरिन इन्फेक्शन (UTI) हो सकता है।',
+        'meaning_mr': 'लघवीतील पांढऱ्या पेशींचे प्रमाण; वाढल्यास मूत्रमार्ग संसर्ग (UTI) असू शकतो.',
+        'low_advice_en': 'No significant urinary tract inflammation.',
+        'low_advice_hi': 'सामान्य सुरक्षित स्थिति।',
+        'low_advice_mr': 'सामान्य सुरक्षित स्थिती.',
+        'high_advice_en': 'Elevated pus cells (>5 /HPF) suggest Urinary Tract Infection (UTI); hydrate well and consult a doctor for urine culture.',
+        'high_advice_hi': 'बढ़े पस सेल्स (>5 /HPF) यूरिन इन्फेक्शन (UTI) का संकेत हैं; डॉक्टर से मिलें।',
+        'high_advice_mr': 'वाढलेल्या पस सेल्स लघवीचा संसर्ग (UTI) दर्शवतात; डॉक्टरांचा सल्ला घ्या.'
     }
 }
 
@@ -1281,112 +1335,237 @@ def _compute_file_hash(file_path):
         return None
 
 
-def extract_text_from_file(file_path):
+def extract_clinical_metadata(raw_text):
+    """Extracts non-PII diagnostic document metadata (lab/hospital name, exam date, age/gender)."""
+    meta = {
+        'laboratory_or_hospital': None,
+        'examination_date': None,
+        'patient_age': None,
+        'patient_gender': None,
+    }
+    if not raw_text:
+        return meta
+
+    lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+    known_labs = [
+        'dr lal pathlabs', 'drlalpathlabs', 'thyrocare', 'metropolis', 'srl diagnostics',
+        'agilus', 'apollo diagnostics', 'hyderabad diagnostics', 'eva clinical laboratory',
+        'suburban diagnostics', 'tata 1mg', 'redcliffe', 'orange health'
+    ]
+    low_full = raw_text.lower()
+    for lab in known_labs:
+        if lab in low_full:
+            meta['laboratory_or_hospital'] = 'Dr Lal PathLabs' if 'lal' in lab else lab.title()
+            break
+    if not meta['laboratory_or_hospital']:
+        for ln in lines[:6]:
+            if any(k in ln.lower() for k in ['lab', 'laboratory', 'diagnostic', 'hospital', 'clinic', 'medical centre', 'scan']):
+                meta['laboratory_or_hospital'] = ln[:80]
+                break
+
+    date_m = re.search(
+        r'(?:collected|reported|reg\.?\s*date|date)\s*[:\-]?\s*(\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+\d{4})',
+        raw_text,
+        flags=re.IGNORECASE,
+    )
+    if date_m:
+        meta['examination_date'] = date_m.group(1).strip()
+
+    age_m = re.search(r'(?:age\s*/?\s*sex|age)\s*[:\-]?\s*(\d{1,3})\s*(?:yrs?|years?)', raw_text, flags=re.IGNORECASE)
+    if age_m:
+        meta['patient_age'] = f"{age_m.group(1)} years"
+
+    gen_m = re.search(r'\b(female|male)\b', raw_text, flags=re.IGNORECASE)
+    if gen_m:
+        meta['patient_gender'] = gen_m.group(1).capitalize()
+
+    return meta
+
+
+def _ocr_image_bytes_or_path(target_input):
+    """Runs RapidOCR with coordinate-row grouping, returning extracted lines string."""
+    if not RAPID_OCR_AVAILABLE:
+        return ""
+    try:
+        ocr = get_rapid_ocr_engine()
+        res, _ = ocr(target_input)
+        if res:
+            table_rows = group_ocr_boxes_into_lines(res)
+            if table_rows:
+                return "\n".join(table_rows)
+            raw_lines = [item[1] for item in res if len(item) > 1 and item[1]]
+            return "\n".join(raw_lines)
+    except Exception:
+        return ""
+    return ""
+
+
+def extract_text_from_file_detailed(file_path):
     """
-    Extract raw text from PDF or image using RapidOCR, PyPDF, or PyTesseract.
-    Features:
-      - SHA-256 content-hash cache (instant repeat/re-analysis)
-      - Ultra-fast digital PDF passthrough (< 100ms for born-digital PDFs)
-      - Dynamic image downscaling + fast recognition batching
-      - Clean spatial row reconstruction (prevents cross-row numeric leakage)
+    Extracts text and page diagnostics from PDF or image files:
+      - Detects password-protected / encrypted and corrupted PDFs explicitly
+      - Decodes and validates JPG, JPEG, PNG, WEBP, BMP, TIFF images while preserving orientation
+      - Processes every page of multi-page PDFs in strict order (per-page digital OR OCR)
+      - Caches raw OCR text only by exact SHA-256 of file bytes (never diagnoses)
     """
+    ext = (file_path.lower().rsplit('.', 1)[-1] if '.' in file_path else '')
+    current_format = ext.upper() if ext else 'UNKNOWN'
     file_hash = _compute_file_hash(file_path)
     if file_hash:
         with _OCR_CACHE_LOCK:
             cached = _OCR_TEXT_CACHE.get(file_hash)
-            if cached is not None:
-                return cached
+            if cached is not None and isinstance(cached, dict):
+                out = dict(cached)
+                out['file_format'] = current_format
+                return out
 
-    ext = file_path.lower().split('.')[-1]
-    extracted_text = ""
+    result = {
+        'text': '',
+        'error': False,
+        'error_code': None,
+        'message': '',
+        'file_format': current_format,
+        'page_count': 1,
+        'pages_processed': 0,
+        'digital_pages': [],
+        'ocr_pages': [],
+    }
 
     if ext == 'pdf':
         try:
             reader = pypdf.PdfReader(file_path)
-            # Fast check: extract native digital text from all pages
-            digital_text = ""
-            for page in reader.pages:
-                text = page.extract_text()
-                if text:
-                    digital_text += text + "\n"
+            if getattr(reader, 'is_encrypted', False):
+                dec_res = 0
+                try:
+                    dec_res = reader.decrypt('')
+                except Exception:
+                    dec_res = 0
+                if not dec_res:
+                    return {
+                        **result,
+                        'error': True,
+                        'error_code': 'PDF_ENCRYPTED',
+                        'message': 'This PDF is password-protected and cannot be read. Please remove the password lock or upload page images.',
+                    }
 
-            # If digital text contains substantive clinical content (>= 50 alphanumeric chars),
-            # return immediately without running expensive image OCR
-            alnum_count = sum(1 for c in digital_text if c.isalnum())
-            if alnum_count >= 50:
-                result_text = digital_text.strip()
-                if file_hash:
-                    with _OCR_CACHE_LOCK:
-                        if len(_OCR_TEXT_CACHE) >= _MAX_OCR_CACHE_ENTRIES:
-                            _OCR_TEXT_CACHE.pop(next(iter(_OCR_TEXT_CACHE)))
-                        _OCR_TEXT_CACHE[file_hash] = result_text
-                return result_text
+            num_pages = len(reader.pages)
+            if num_pages == 0:
+                return {
+                    **result,
+                    'error': True,
+                    'error_code': 'CORRUPTED_PDF',
+                    'message': 'This PDF contains zero readable pages and appears empty or corrupted.',
+                }
 
-            # For scanned PDFs, extract and downscale page images for fast OCR
-            page_texts = []
-            if RAPID_OCR_AVAILABLE:
-                ocr = get_rapid_ocr_engine()
-                for page in reader.pages:
-                    for img_file in page.images:
-                        opt_data = optimize_image_for_fast_ocr(img_file.data, max_dimension=1350)
-                        target = opt_data if opt_data else img_file.data
-                        res, _ = ocr(target)
-                        if res:
-                            table_rows = group_ocr_boxes_into_lines(res)
-                            if table_rows:
-                                page_texts.append("\n".join(table_rows))
-                            else:
-                                raw_lines = [item[1] for item in res if len(item) > 1 and item[1]]
-                                page_texts.append("\n".join(raw_lines))
-            if not page_texts and PYTESSERACT_AVAILABLE:
-                for page in reader.pages:
-                    for img_file in page.images:
+            result['page_count'] = num_pages
+            page_chunks = []
+            for page_idx, page in enumerate(reader.pages, start=1):
+                page_digital = ""
+                try:
+                    page_digital = (page.extract_text() or "").strip()
+                except Exception:
+                    page_digital = ""
+
+                alnum_count = sum(1 for c in page_digital if c.isalnum())
+                if alnum_count >= 40:
+                    page_chunks.append(f"[Page {page_idx}]\n{page_digital}")
+                    result['digital_pages'].append(page_idx)
+                    result['pages_processed'] += 1
+                    continue
+
+                # Page has little/no digital text: run OCR across embedded images on this page
+                page_ocr_parts = []
+                try:
+                    page_images = list(page.images)
+                except Exception:
+                    page_images = []
+
+                for img_file in page_images:
+                    opt_data = optimize_image_for_fast_ocr(img_file.data, max_dimension=1600)
+                    target = opt_data if opt_data else img_file.data
+                    ocr_txt = _ocr_image_bytes_or_path(target)
+                    if not ocr_txt.strip() and PYTESSERACT_AVAILABLE:
                         try:
+                            from PIL import ImageOps
                             with Image.open(io.BytesIO(img_file.data)) as pdf_img:
-                                ptxt = pytesseract.image_to_string(pdf_img.convert('L'))
-                                if ptxt and ptxt.strip():
-                                    page_texts.append(ptxt.strip())
+                                gray = ImageOps.autocontrast(pdf_img.convert('L'))
+                                ocr_txt = pytesseract.image_to_string(gray)
                         except Exception:
-                            pass
-            extracted_text = "\n\n".join(page_texts)
-        except Exception as e:
-            extracted_text = f"Error reading PDF: {str(e)}"
+                            ocr_txt = ""
+                    if ocr_txt and ocr_txt.strip():
+                        page_ocr_parts.append(ocr_txt.strip())
 
-    elif ext in ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tiff']:
-        # Primary OCR: RapidOCR (ONNX CPU, optimized with image downscaling)
+                if page_ocr_parts:
+                    page_chunks.append(f"[Page {page_idx}]\n" + "\n".join(page_ocr_parts))
+                    result['ocr_pages'].append(page_idx)
+                    result['pages_processed'] += 1
+                elif page_digital:
+                    page_chunks.append(f"[Page {page_idx}]\n{page_digital}")
+                    result['digital_pages'].append(page_idx)
+                    result['pages_processed'] += 1
+
+            result['text'] = "\n\n".join(page_chunks).strip()
+        except Exception as exc:
+            msg_low = str(exc).lower()
+            is_enc = 'encrypt' in msg_low or 'password' in msg_low or 'decrypt' in msg_low
+            return {
+                **result,
+                'error': True,
+                'error_code': 'PDF_ENCRYPTED' if is_enc else 'CORRUPTED_PDF',
+                'message': (
+                    'This PDF is password-protected and cannot be read. Please remove the password and retry.'
+                    if is_enc
+                    else f'This PDF file appears corrupted or unreadable ({str(exc)[:120]}).'
+                ),
+            }
+
+    elif ext in ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tiff', 'tif']:
+        # Validate image readability before OCR so corrupted uploads are never silently treated as blank
+        try:
+            with Image.open(file_path) as check_im:
+                check_im.load()
+        except Exception as exc:
+            return {
+                **result,
+                'error': True,
+                'error_code': 'CORRUPTED_IMAGE',
+                'message': f'This {ext.upper()} image appears corrupted or unreadable ({str(exc)[:100]}). Please re-save or choose another file.',
+            }
+
+        extracted_text = ""
         if RAPID_OCR_AVAILABLE:
-            try:
-                ocr = get_rapid_ocr_engine()
-                opt_data = optimize_image_for_fast_ocr(file_path, max_dimension=1350)
-                target = opt_data if opt_data else file_path
-                result, _ = ocr(target)
-                if result:
-                    table_rows = group_ocr_boxes_into_lines(result)
-                    if table_rows:
-                        extracted_text = "\n".join(table_rows)
-                    else:
-                        raw_lines = [item[1] for item in result if len(item) > 1 and item[1]]
-                        extracted_text = "\n".join(raw_lines)
-            except Exception:
-                extracted_text = ""
+            opt_data = optimize_image_for_fast_ocr(file_path, max_dimension=1600)
+            target = opt_data if opt_data else file_path
+            extracted_text = _ocr_image_bytes_or_path(target)
 
-        # Fallback to PyTesseract if RapidOCR was empty (with grayscale contrast normalization)
         if not extracted_text.strip() and PYTESSERACT_AVAILABLE:
             try:
                 from PIL import ImageOps
                 with Image.open(file_path) as img:
+                    img = ImageOps.exif_transpose(img)
                     gray = ImageOps.autocontrast(img.convert('L'))
                     extracted_text = pytesseract.image_to_string(gray)
             except Exception:
-                pass
+                extracted_text = ""
 
-    final_text = extracted_text.strip()
-    if file_hash and final_text and not final_text.startswith("Error"):
+        result['text'] = extracted_text.strip()
+        result['pages_processed'] = 1
+        result['ocr_pages'] = [1]
+
+    if file_hash and not result['error'] and result['text']:
         with _OCR_CACHE_LOCK:
             if len(_OCR_TEXT_CACHE) >= _MAX_OCR_CACHE_ENTRIES:
                 _OCR_TEXT_CACHE.pop(next(iter(_OCR_TEXT_CACHE)))
-            _OCR_TEXT_CACHE[file_hash] = final_text
-    return final_text
+            _OCR_TEXT_CACHE[file_hash] = dict(result)
+    return result
+
+
+def extract_text_from_file(file_path):
+    """Backward-compatible wrapper returning plain extracted text string."""
+    detail = extract_text_from_file_detailed(file_path)
+    if detail.get('error'):
+        return f"Error reading file: {detail.get('message', 'Unreadable file')}"
+    return detail.get('text', '')
 
 
 def _extract_line_reference_bounds(line_lower):
