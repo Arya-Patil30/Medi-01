@@ -1,7 +1,9 @@
 import os
 from datetime import timedelta
+from dotenv import load_dotenv
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
+load_dotenv(os.path.join(BASE_DIR, '.env'))
 
 def _normalize_db_url(raw_url):
     if raw_url and raw_url.startswith('postgres://'):
@@ -33,3 +35,6 @@ class Config:
     # Firebase Cloud Firestore Configuration
     FIREBASE_CREDENTIALS = os.getenv('FIREBASE_CREDENTIALS', os.path.join(BASE_DIR, 'firebase-key.json'))
     FIREBASE_STORAGE_BUCKET = os.getenv('FIREBASE_STORAGE_BUCKET', None)
+
+    # Server-side Vision AI Settings (never forwarded to client)
+    GEMINI_VISION_MODEL = os.getenv('GEMINI_VISION_MODEL', 'gemini-3.5-flash')

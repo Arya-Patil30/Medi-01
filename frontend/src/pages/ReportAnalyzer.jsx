@@ -147,13 +147,17 @@ export default function ReportAnalyzer() {
     };
   }, [imagePreviewUrl]);
 
-  // Helper to trigger 3D anatomy view on the primary affected organ and auto-open issues view
+  // Helper to trigger 3D anatomy view on the primary VERIFIED affected organ only
   const syncAnatomyWithResult = (reportData) => {
     if (!reportData) return;
+    const isUnverified =
+      reportData?.validation?.status === 'failed_blocked' ||
+      String(reportData?.anatomical_region || '').toLowerCase() === 'uncertain' ||
+      String(reportData?.severity || '').toLowerCase().includes('verification');
     const rawOrgan = reportData.affected_organ || reportData.recommended_organ_3d;
-    const organ = (rawOrgan && rawOrgan !== 'general')
-      ? rawOrgan
-      : (reportData.modality === 'xray' ? 'bones' : 'general');
+    const organ = isUnverified
+      ? 'general'
+      : (rawOrgan && rawOrgan !== 'general' ? rawOrgan : 'general');
     setHighlightedOrgan(organ);
     setShow3DVisualizer(true);
     setVisualizerType('organs');
@@ -676,10 +680,15 @@ export default function ReportAnalyzer() {
   // Localized report wrapper for real-time EN / HI / MR UI updates
   const localizedReport = analysisResult ? localizeReport(analysisResult, language) : null;
 
-  // Build active pathology object for 3D canvas
+  // Build active pathology object for 3D canvas (strictly from verified regions)
+  const isResultUnverified = Boolean(
+    analysisResult?.validation?.status === 'failed_blocked' ||
+    String(analysisResult?.anatomical_region || '').toLowerCase() === 'uncertain' ||
+    String(analysisResult?.severity || '').toLowerCase().includes('verification')
+  );
   const primaryOrgan = (highlightedOrgan && highlightedOrgan !== 'general')
     ? highlightedOrgan
-    : (analysisResult?.affected_organ || (analysisResult?.modality === 'xray' ? 'bones' : 'general'));
+    : (isResultUnverified ? 'general' : (analysisResult?.affected_organ || 'general'));
   const organAbnormalParams = analysisResult?.parameters?.filter(
     p => p.associated_organ === primaryOrgan && p.status !== 'Normal'
   ) || [];
@@ -732,8 +741,10 @@ export default function ReportAnalyzer() {
     condition_name: organSpecificCondition,
     affected_organ: primaryOrgan,
     organ_display: matchesPrimaryReportOrgan ? (localizedReport?.organ_display || analysisResult?.organ_display) : activeOrganInfo.en,
-    bone_part: matchesPrimaryReportOrgan || primaryOrgan === 'bones' ? analysisResult?.bone_part : null,
-    canvas_bone_part: matchesPrimaryReportOrgan || primaryOrgan === 'bones' ? analysisResult?.canvas_bone_part : null,
+    bone_part: !isResultUnverified && (matchesPrimaryReportOrgan || primaryOrgan === 'bones') ? analysisResult?.bone_part : null,
+    canvas_bone_part: !isResultUnverified && (matchesPrimaryReportOrgan || primaryOrgan === 'bones') ? analysisResult?.canvas_bone_part : null,
+    anatomical_region: analysisResult?.anatomical_region,
+    validation: analysisResult?.validation,
     severity: organSeverity,
     simple_explanation: analysisResult?.simple_explanation || analysisResult?.multilingual_summary,
     specialist_recommended: localizedReport?.specialist_recommended || analysisResult?.specialist_recommended || 'General Physician',
@@ -1531,9 +1542,23 @@ export default function ReportAnalyzer() {
                 <span className="px-2.5 py-1 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 font-bold">
                   {tr('Category:', 'श्रेणी:', 'प्रकार:')} {analysisResult.modality_display || analysisResult.modality}
                 </span>
-                {(analysisResult.organ_display || analysisResult.anatomical_region || analysisResult.bone_part) && (
+                {(analysisResult.anatomical_region && analysisResult.anatomical_region !== 'uncertain') ? (
                   <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold">
-                    {tr('Region:', 'अंग:', 'भाग:')} {analysisResult.organ_display || analysisResult.anatomical_region || analysisResult.bone_part}
+                    {tr('Region:', 'अंग:', 'भाग:')} {analysisResult.organ_display || analysisResult.anatomical_region}
+                  </span>
+                ) : (analysisResult.organ_display && (
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 font-bold">
+                    {analysisResult.organ_display}
+                  </span>
+                ))}
+                {analysisResult.vision_analysis?.status === 'ok' && (
+                  <span className="px-2.5 py-1 rounded-lg bg-violet-50 text-violet-900 border border-violet-200 font-bold">
+                    Gemini Vision: {Math.round((analysisResult.vision_analysis.confidence || 0) * 100)}% • {analysisResult.vision_analysis.image_quality}
+                  </span>
+                )}
+                {analysisResult.image_interpretation && analysisResult.image_interpretation.status !== 'ok' && (
+                  <span className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 font-bold">
+                    {tr('Vision:', 'विज़न:', 'व्हिजन:')} {analysisResult.image_interpretation.status}
                   </span>
                 )}
               </div>

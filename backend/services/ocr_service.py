@@ -1926,7 +1926,7 @@ def parse_medical_report_text(raw_text, manual_data=None):
                     alias_pat = rf'\b{re.escape(alias)}\b'
                 else:
                     alias_pat = re.escape(alias)
-                pattern = rf'{alias_pat}[\s\S]{{0,50}}?([0-9]{{1,3}}(?:,[0-9]{{3}})*(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?)'
+                pattern = rf'{alias_pat}[^\n]{{0,50}}?([0-9]{{1,3}}(?:,[0-9]{{3}})*(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?)'
                 match = re.search(pattern, text_lower)
                 if match:
                     match_snippet = text_lower[max(0, match.start() - 25):min(len(text_lower), match.end() + 35)]

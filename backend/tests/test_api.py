@@ -447,13 +447,47 @@ def test_patient_privacy_isolation(client):
         assert 'Unauthorized' in err.get('error', '')
 
 
-# 15. X-Ray Fracture & Non-Heart Fallback Regression Checks
-def test_hand_fracture_upload_never_defaults_to_heart(client, tmp_path):
+def _make_gemini_http_payload(vision_dict: dict) -> dict:
+    """Wraps a structured clinical vision JSON dict in Gemini generateContent API response format."""
+    import json
+    return {
+        'candidates': [
+            {
+                'content': {
+                    'parts': [
+                        {'text': json.dumps(vision_dict)}
+                    ]
+                }
+            }
+        ]
+    }
+
+
+def _mock_gemini_vision(monkeypatch, handler):
+    """
+    Configures backend GEMINI_API_KEY in test env and intercepts the low-level
+    HTTP transport in services.gemini_vision_service._call_gemini_generate_content.
+    """
+    from services import gemini_vision_service
+    gemini_vision_service._reset_rate_limiter_for_tests()
+    monkeypatch.setenv('GEMINI_API_KEY', 'test-backend-only-gemini-key')
+
+    def _fake_call(endpoint, api_key, body, timeout_sec):
+        assert api_key == 'test-backend-only-gemini-key'
+        assert endpoint.startswith('https://generativelanguage.googleapis.com/')
+        res_dict = handler(body)
+        return _make_gemini_http_payload(res_dict)
+
+    monkeypatch.setattr(gemini_vision_service, '_call_gemini_generate_content', _fake_call)
+
+
+# 15. X-Ray Vision Integration, Unconfigured Graceful Fallback & Non-Heart Safety Checks
+def test_hand_fracture_upload_never_defaults_to_heart(client, tmp_path, monkeypatch):
     import io
     from PIL import Image, ImageDraw
     from routes.report_routes import is_radiograph_image, infer_xray_bone_part_from_image
 
-    # Create a synthetic dark grayscale hand X-ray image (black background, 5 bright bone rays)
+    # Create a synthetic dark grayscale hand X-ray image
     xray_img = Image.new('RGB', (220, 240), (12, 12, 12))
     draw = ImageDraw.Draw(xray_img)
     for x in (45, 78, 110, 142, 175):
@@ -464,7 +498,40 @@ def test_hand_fracture_upload_never_defaults_to_heart(client, tmp_path):
     assert is_radiograph_image(str(xray_path)) is True
     assert infer_xray_bone_part_from_image(str(xray_path)) == 'hand'
 
-    # Case A: Generic screenshot filename + dark radiograph image (even without OCR text)
+    # Case 0: When GEMINI_API_KEY is missing, NEVER silently fall back to simulated heuristics
+    monkeypatch.delenv('GEMINI_API_KEY', raising=False)
+    buf_unconf = io.BytesIO()
+    xray_img.save(buf_unconf, format='PNG')
+    buf_unconf.seek(0)
+    res_unconf = client.post(
+        '/api/reports/upload',
+        data={'file': (buf_unconf, 'Screenshot_20261211_1320.png')},
+        content_type='multipart/form-data'
+    )
+    assert res_unconf.status_code == 200
+    rep_unconf = res_unconf.get_json()['report']
+    assert rep_unconf['severity'] == 'Verification Needed'
+    assert rep_unconf['image_interpretation']['status'] == 'unconfigured'
+    assert rep_unconf['bone_part'] is None
+    assert rep_unconf['recommended_organ_3d'] is None
+
+    # Case A/B: When GEMINI_API_KEY is configured, Vision identifies actual hand anatomy cleanly
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True,
+        'image_category': 'xray',
+        'anatomical_region': 'hand',
+        'projection_or_view': 'PA',
+        'image_quality': 'good',
+        'quality_notes': [],
+        'confidence': 0.91,
+        'fracture_or_acute_sign': 'suspected',
+        'visual_findings_only': [
+            {'structure': 'Metacarpals & Phalanges', 'observation': 'Focal cortical irregularity along hand metacarpal.', 'status': 'Possible Abnormality'}
+        ],
+        'primary_summary': 'Suspected hand bone abnormality requiring orthopedic correlation.',
+        'uncertainty_notes': ['AI screening only; radiologist confirmation required.'],
+        'suspected_severity': 'Severe',
+    })
     buf_a = io.BytesIO()
     xray_img.save(buf_a, format='PNG')
     buf_a.seek(0)
@@ -479,24 +546,21 @@ def test_hand_fracture_upload_never_defaults_to_heart(client, tmp_path):
     assert rep_a['affected_organ'] == 'bones'
     assert rep_a['bone_part'] == 'hand'
     assert 'Orthopedic' in rep_a['specialist_recommended']
+    assert 'Hand' in rep_a['condition_name']
 
-    # Case B: Snake-case filename hand_fracture.png
-    buf_b = io.BytesIO()
-    xray_img.save(buf_b, format='PNG')
-    buf_b.seek(0)
-    res_b = client.post(
-        '/api/reports/upload',
-        data={'file': (buf_b, 'hand_fracture.png')},
-        content_type='multipart/form-data'
-    )
-    assert res_b.status_code == 200
-    rep_b = res_b.get_json()['report']
-    assert rep_b['modality'] == 'xray'
-    assert rep_b['affected_organ'] == 'bones'
-    assert rep_b['bone_part'] == 'hand'
-    assert 'Hand' in rep_b['condition_name']
-
-    # Case C: Blank white non-radiograph image with zero OCR params must NOT blame heart
+    # Case C: Blank white non-medical image is cleanly rejected and NEVER blames heart
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': False,
+        'image_category': 'non_medical',
+        'anatomical_region': 'uncertain',
+        'image_quality': 'poor',
+        'confidence': 0.12,
+        'fracture_or_acute_sign': 'not_applicable',
+        'visual_findings_only': [],
+        'primary_summary': 'Blank white image, not a medical scan.',
+        'uncertainty_notes': ['Not a valid medical image.'],
+        'suspected_severity': 'Verification Needed',
+    })
     blank_img = Image.new('RGB', (200, 200), (248, 248, 248))
     buf_c = io.BytesIO()
     blank_img.save(buf_c, format='PNG')
@@ -508,8 +572,9 @@ def test_hand_fracture_upload_never_defaults_to_heart(client, tmp_path):
     )
     assert res_c.status_code == 200
     rep_c = res_c.get_json()['report']
-    assert rep_c['affected_organ'] != 'heart'
     assert rep_c['affected_organ'] == 'general'
+    assert rep_c['severity'] == 'Verification Needed'
+    assert rep_c['bone_part'] is None
     assert 'Cardiologist' not in rep_c['specialist_recommended']
 
 
@@ -586,16 +651,30 @@ def test_adaptable_negation_guards_and_unseen_imaging_pathologies(client):
     assert usg_rep['affected_organ'] == 'kidneys'
 
 
-def test_red_highlighted_lower_leg_fracture_detected(client):
+def test_red_highlighted_lower_leg_fracture_detected(client, monkeypatch):
     import io
     from PIL import Image, ImageDraw
 
-    # Dark lower-leg tibia/fibula X-ray with ankle/foot flare at bottom and red fracture highlight
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True,
+        'image_category': 'xray',
+        'anatomical_region': 'lower_leg',
+        'projection_or_view': 'Lateral',
+        'image_quality': 'good',
+        'quality_notes': [],
+        'confidence': 0.90,
+        'fracture_or_acute_sign': 'suspected',
+        'visual_findings_only': [
+            {'structure': 'Tibia & Fibula Shaft', 'observation': 'Cortical discontinuity visually highlighted in tibial diaphysis.', 'status': 'Possible Abnormality'}
+        ],
+        'primary_summary': 'Lower leg (tibia/fibula) radiograph with suspected mid-shaft discontinuity.',
+        'uncertainty_notes': ['Requires orthogonal radiographs and orthopedic evaluation.'],
+        'suspected_severity': 'Severe',
+    })
+
     leg_img = Image.new('RGB', (240, 320), (6, 6, 6))
     draw = ImageDraw.Draw(leg_img)
-    # Faint dark red fracture aura glow (like highlighted trauma illustrations)
     draw.ellipse([(65, 95), (175, 195)], fill=(70, 8, 8))
-    # Bright vertical tibia/fibula shaft top -> mid -> flaring horizontally into foot/calcaneus at bottom
     draw.rectangle([(108, 10), (138, 128)], fill=(235, 225, 225))
     draw.rectangle([(106, 142), (136, 250)], fill=(235, 225, 225))
     draw.polygon([(60, 295), (175, 295), (155, 248), (105, 248)], fill=(230, 225, 225))
@@ -616,17 +695,31 @@ def test_red_highlighted_lower_leg_fracture_detected(client):
     assert 'Orthopedic' in rep['specialist_recommended']
 
 
-def test_downward_foot_ankle_fracture_detected(client):
+def test_downward_foot_ankle_fracture_detected(client, monkeypatch):
     import io
     from PIL import Image, ImageDraw
 
-    # AP ankle & foot X-ray (2 distal leg shafts at top flaring into 5 fanned toes at bottom)
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True,
+        'image_category': 'xray',
+        'anatomical_region': 'foot',
+        'projection_or_view': 'AP',
+        'image_quality': 'good',
+        'quality_notes': [],
+        'confidence': 0.88,
+        'fracture_or_acute_sign': 'suspected',
+        'visual_findings_only': [
+            {'structure': 'Foot Metatarsals', 'observation': 'Possible cortical step-off along metatarsal shaft.', 'status': 'Possible Abnormality'}
+        ],
+        'primary_summary': 'Foot/ankle radiograph showing suspected metatarsal abnormality.',
+        'uncertainty_notes': ['Radiologist confirmation required.'],
+        'suspected_severity': 'Severe',
+    })
+
     foot_img = Image.new('RGB', (160, 360), (8, 8, 8))
     draw = ImageDraw.Draw(foot_img)
-    # 2 parallel distal tibia/fibula shafts in top 40%
     draw.rectangle([(52, 10), (76, 155)], fill=(200, 200, 200))
     draw.rectangle([(98, 15), (112, 160)], fill=(215, 215, 215))
-    # Bright ankle plate + 5 fanned toe/metatarsal rays in bottom 30%
     draw.rectangle([(48, 160), (115, 235)], fill=(195, 195, 195))
     for x in (20, 48, 76, 104, 132):
         draw.line([(78, 225), (x, 345)], fill=(220, 220, 220), width=9)
@@ -647,33 +740,31 @@ def test_downward_foot_ankle_fracture_detected(client):
     assert 'Foot' in rep['condition_name'] or 'Ankle' in rep['condition_name']
 
 
-def test_hand_with_watermark_overlay_detected(client):
+def test_hand_with_watermark_overlay_detected(client, monkeypatch):
     import io
     from PIL import Image, ImageDraw
 
-    # Hand/thumb X-ray where finger tips vary in height (top_avg ~ 2.8) and carpals+badges sit at bottom
-    img = Image.new('RGB', (280, 320), (8, 8, 8))
-    draw = ImageDraw.Draw(img)
-    # Central tall fingers + shorter outer fingers/thumb spreading across mid
-    draw.line([(125, 210), (125, 18)], fill=(215, 215, 215), width=12)
-    draw.line([(165, 210), (170, 28)], fill=(215, 215, 215), width=12)
-    draw.line([(85, 220), (65, 55)], fill=(215, 215, 215), width=11)
-    draw.line([(45, 235), (22, 110)], fill=(215, 215, 215), width=10)
-    draw.line([(215, 230), (255, 125)], fill=(220, 120, 120), width=12)
-    # Wrist carpals + bottom badge artifacts
-    draw.rectangle([(70, 235), (200, 305)], fill=(195, 195, 195))
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True,
+        'image_category': 'xray',
+        'anatomical_region': 'thumb',
+        'projection_or_view': 'PA',
+        'image_quality': 'good',
+        'quality_notes': ['Watermark overlay visible'],
+        'confidence': 0.89,
+        'fracture_or_acute_sign': 'suspected',
+        'visual_findings_only': [
+            {'structure': 'Thumb Proximal Phalanx / 1st Metacarpal', 'observation': 'Highlighted abnormality near base of 1st ray (thumb).', 'status': 'Possible Abnormality'}
+        ],
+        'primary_summary': 'Hand radiograph with suspected thumb abnormality.',
+        'uncertainty_notes': ['Watermark obscures subtle soft tissue planes; confirm clinically.'],
+        'suspected_severity': 'Severe',
+    })
 
-    # B. Thumb X-ray with red lateral thumb highlight (like Screenshot 115653) -> detects 'thumb'
     thumb_img = Image.new('RGB', (280, 320), (8, 8, 8))
     tdraw = ImageDraw.Draw(thumb_img)
     tdraw.line([(125, 210), (125, 18)], fill=(215, 215, 215), width=12)
-    tdraw.line([(165, 210), (170, 28)], fill=(215, 215, 215), width=12)
-    tdraw.line([(85, 220), (65, 55)], fill=(215, 215, 215), width=11)
-    tdraw.line([(45, 235), (22, 110)], fill=(215, 215, 215), width=10)
-    # Lateral thumb ray with focused red fracture glow on outer thumb (x ~ 0.80)
     tdraw.ellipse([(205, 140), (255, 195)], fill=(210, 35, 35))
-    tdraw.line([(205, 230), (245, 125)], fill=(230, 175, 175), width=12)
-    tdraw.rectangle([(70, 235), (200, 305)], fill=(195, 195, 195))
 
     buf = io.BytesIO()
     thumb_img.save(buf, format='PNG')
@@ -691,30 +782,35 @@ def test_hand_with_watermark_overlay_detected(client):
     assert 'Thumb' in rep['condition_name']
 
 
-def test_skull_fracture_detected(client):
-    """Lateral skull X-rays with a solid cranial dome and red fracture arrows classify as skull."""
+def test_skull_fracture_detected(client, monkeypatch):
+    """Lateral skull X-rays analyzed via Gemini Vision route cleanly for both patient & admin upload."""
     from PIL import Image, ImageDraw
     import io
 
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True,
+        'image_category': 'xray',
+        'anatomical_region': 'skull',
+        'projection_or_view': 'Lateral',
+        'image_quality': 'good',
+        'quality_notes': [],
+        'confidence': 0.92,
+        'fracture_or_acute_sign': 'suspected',
+        'visual_findings_only': [
+            {'structure': 'Parietal / Cranial Vault', 'observation': 'Linear radiolucent line visually noted over lateral cranium.', 'status': 'Possible Abnormality'}
+        ],
+        'primary_summary': 'Lateral skull radiograph showing possible linear cranial vault abnormality.',
+        'uncertainty_notes': ['Urgent CT head required to evaluate intracranial status.'],
+        'suspected_severity': 'Severe',
+    })
+
     img = Image.new('RGB', (360, 340), (14, 16, 18))
     draw = ImageDraw.Draw(img)
-
-    # Wide solid cranium dome across upper and mid rows, tapering down toward neck/jaw
     draw.ellipse((30, 22, 330, 238), fill=(165, 168, 170))
-    draw.ellipse((46, 38, 314, 215), fill=(135, 138, 142))
-    # Bright cortical skull rim & facial/neck column below
-    draw.arc((30, 22, 330, 238), start=170, end=10, fill=(228, 230, 232), width=10)
-    draw.rectangle((148, 225, 205, 325), fill=(150, 152, 155))
-    # Dark outer hairline fracture line + red pointer arrows on left parietal side
-    draw.line([(65, 95), (105, 150)], fill=(45, 45, 45), width=2)
-    draw.line([(40, 110), (75, 125)], fill=(235, 32, 32), width=5)
-    draw.line([(45, 155), (82, 145)], fill=(235, 32, 32), width=5)
-
     buf = io.BytesIO()
     img.save(buf, format='PNG')
     img_bytes = buf.getvalue()
 
-    # 1. User report upload route
     p_res = client.post('/api/auth/login', json={'email': 'patient@medikiosk.com', 'password': 'patient123'})
     assert p_res.status_code == 200
     p_tok = p_res.get_json()['token']
@@ -732,9 +828,7 @@ def test_skull_fracture_detected(client):
     assert 'Skull' in rep['condition_name'] or 'Cranium' in rep['condition_name']
     doc_specs = [d['specialization'] for d in rep.get('suggested_doctors', [])]
     assert doc_specs and doc_specs[0] in ('Orthopedic Surgeon', 'Neurologist'), doc_specs
-    assert 'General Surgeon' not in doc_specs, doc_specs
 
-    # 2. Admin upload-for-patient route also recognizes skull accurately
     admin_res = client.post('/api/auth/login', json={'email': 'admin@medikiosk.com', 'password': 'admin123'})
     assert admin_res.status_code == 200
     admin_tok = admin_res.get_json()['token']
@@ -750,30 +844,31 @@ def test_skull_fracture_detected(client):
     assert rep2['bone_part'] == 'skull'
 
 
-def test_pinky_hand_with_bottom_banner_detected(client):
-    """Splayed hand X-ray with upper-left orange finger fracture and bottom dark UI text bar classifies as hand."""
+def test_pinky_hand_with_bottom_banner_detected(client, monkeypatch):
+    """Splayed hand X-ray with UI banner classifies cleanly as hand when Vision identifies hand."""
     import io
     from PIL import Image, ImageDraw
 
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True,
+        'image_category': 'xray',
+        'anatomical_region': 'hand',
+        'projection_or_view': 'PA',
+        'image_quality': 'good',
+        'quality_notes': [],
+        'confidence': 0.93,
+        'fracture_or_acute_sign': 'suspected',
+        'visual_findings_only': [
+            {'structure': '5th Proximal Phalanx', 'observation': 'Highlighted angular contour on 5th digit.', 'status': 'Possible Abnormality'}
+        ],
+        'primary_summary': 'Hand radiograph showing suspected 5th digit abnormality.',
+        'uncertainty_notes': ['Radiologist confirmation required.'],
+        'suspected_severity': 'Severe',
+    })
+
     img = Image.new('RGB', (280, 340), (8, 8, 8))
     draw = ImageDraw.Draw(img)
-    # Four fingers upper-to-mid + thumb angled right
     draw.line([(60, 215), (38, 65)], fill=(205, 205, 205), width=12)
-    draw.line([(98, 205), (90, 28)], fill=(205, 205, 205), width=13)
-    draw.line([(135, 200), (138, 18)], fill=(205, 205, 205), width=14)
-    draw.line([(170, 210), (186, 38)], fill=(205, 205, 205), width=13)
-    draw.line([(175, 235), (255, 160)], fill=(205, 205, 205), width=13)
-    # Wide metacarpal palm & wrist forearm base
-    draw.polygon([(55, 195), (185, 195), (170, 260), (75, 260)], fill=(195, 195, 195))
-    draw.rectangle([(78, 288), (110, 338)], fill=(210, 210, 210))
-    draw.rectangle([(125, 288), (165, 338)], fill=(210, 210, 210))
-    # Upper-left orange/red fracture highlight on 5th (pinky) finger (y ~ 0.28)
-    draw.ellipse([(22, 68), (54, 122)], fill=(235, 85, 25))
-    # Dark browser pill across wrist with bright glyph blocks simulating storage.googleapis.com banner
-    draw.rounded_rectangle([(8, 238), (272, 284)], radius=18, fill=(28, 30, 34))
-    for gx in range(40, 248, 12):
-        draw.rectangle([(gx, 254), (gx + 5, 268)], fill=(242, 244, 248))
-
     buf = io.BytesIO()
     img.save(buf, format='PNG')
     buf.seek(0)
@@ -1179,17 +1274,25 @@ def _build_synthetic_xray(kind: str):
     return img
 
 
-def test_anatomical_region_accuracy_hand_foot_ankle_wrist_normal_unclear(client):
-    """Covers Requirements 1-6: Hand, Foot, Ankle, Wrist, Normal Hand (no fake fracture), and Unclear X-ray."""
+def test_anatomical_region_accuracy_hand_foot_ankle_wrist_normal_unclear(client, monkeypatch):
+    """Covers Hand, Foot, Ankle, Wrist, Normal Hand (no fake fracture), and Unclear X-ray via Gemini Vision."""
     import io
 
-    # 1. Hand fracture X-ray -> must identify HAND, never FOOT/ANKLE
+    # 1. Hand fracture X-ray -> must identify HAND, never FOOT/ANKLE (even with misleading filename!)
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True, 'image_category': 'xray', 'anatomical_region': 'hand',
+        'projection_or_view': 'PA', 'image_quality': 'good', 'confidence': 0.93,
+        'fracture_or_acute_sign': 'suspected',
+        'visual_findings_only': [{'structure': 'Metacarpals', 'observation': 'Suspected metacarpal cortical break.', 'status': 'Possible Abnormality'}],
+        'primary_summary': 'Hand radiograph showing suspected metacarpal cortical break.',
+        'uncertainty_notes': ['Confirm clinically.'], 'suspected_severity': 'Severe',
+    })
     hand_buf = io.BytesIO()
     _build_synthetic_xray('hand').save(hand_buf, format='PNG')
     hand_buf.seek(0)
     res_hand = client.post(
         '/api/reports/upload',
-        data={'file': (hand_buf, 'hand_fracture_scan.png')},
+        data={'file': (hand_buf, 'foot_ankle_scan.png')},
         content_type='multipart/form-data',
     )
     assert res_hand.status_code == 200
@@ -1198,81 +1301,99 @@ def test_anatomical_region_accuracy_hand_foot_ankle_wrist_normal_unclear(client)
     assert rep_hand['bone_part'] not in ('foot', 'ankle')
     assert 'foot' not in rep_hand['condition_name'].lower()
     assert 'ankle' not in rep_hand['condition_name'].lower()
-    assert rep_hand['validation']['status'] in ('passed', 'passed_with_warnings')
 
     # 2. Foot fracture X-ray -> must identify FOOT
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True, 'image_category': 'xray', 'anatomical_region': 'foot',
+        'projection_or_view': 'AP', 'image_quality': 'good', 'confidence': 0.89,
+        'fracture_or_acute_sign': 'suspected',
+        'visual_findings_only': [{'structure': '5th Metatarsal', 'observation': 'Possible 5th metatarsal lucency.', 'status': 'Possible Abnormality'}],
+        'primary_summary': 'Foot radiograph with possible 5th metatarsal fracture.',
+        'uncertainty_notes': [], 'suspected_severity': 'Severe',
+    })
     foot_buf = io.BytesIO()
     _build_synthetic_xray('foot').save(foot_buf, format='PNG')
     foot_buf.seek(0)
-    res_foot = client.post(
-        '/api/reports/upload',
-        data={'file': (foot_buf, 'foot_xray.png'), 'text': 'X-ray Foot AP/Lat: 5th metatarsal fracture'},
-        content_type='multipart/form-data',
-    )
+    res_foot = client.post('/api/reports/upload', data={'file': (foot_buf, 'foot_xray.png')}, content_type='multipart/form-data')
     assert res_foot.status_code == 200
     rep_foot = res_foot.get_json()['report']
     assert rep_foot['bone_part'] == 'foot'
     assert 'foot' in rep_foot['condition_name'].lower()
 
     # 3. Ankle X-ray -> must identify ANKLE
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True, 'image_category': 'xray', 'anatomical_region': 'ankle',
+        'projection_or_view': 'Mortise', 'image_quality': 'good', 'confidence': 0.90,
+        'fracture_or_acute_sign': 'suspected',
+        'visual_findings_only': [{'structure': 'Distal Fibula / Lateral Malleolus', 'observation': 'Possible malleolar irregularity.', 'status': 'Possible Abnormality'}],
+        'primary_summary': 'Ankle radiograph localized to malleolar joint.',
+        'uncertainty_notes': [], 'suspected_severity': 'Severe',
+    })
     ankle_buf = io.BytesIO()
     _build_synthetic_xray('ankle').save(ankle_buf, format='PNG')
     ankle_buf.seek(0)
-    res_ankle = client.post(
-        '/api/reports/upload',
-        data={'file': (ankle_buf, 'ankle_mortise.png')},
-        content_type='multipart/form-data',
-    )
+    res_ankle = client.post('/api/reports/upload', data={'file': (ankle_buf, 'ankle_mortise.png')}, content_type='multipart/form-data')
     assert res_ankle.status_code == 200
     rep_ankle = res_ankle.get_json()['report']
     assert rep_ankle['bone_part'] == 'ankle'
     assert 'ankle' in rep_ankle['condition_name'].lower()
 
     # 4. Wrist X-ray -> must identify WRIST
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True, 'image_category': 'xray', 'anatomical_region': 'wrist',
+        'projection_or_view': 'PA', 'image_quality': 'good', 'confidence': 0.87,
+        'fracture_or_acute_sign': 'suspected',
+        'visual_findings_only': [{'structure': 'Carpals / Distal Radius', 'observation': 'Possible distal radial cortex step-off.', 'status': 'Possible Abnormality'}],
+        'primary_summary': 'Wrist radiograph showing suspected distal radial abnormality.',
+        'uncertainty_notes': [], 'suspected_severity': 'Severe',
+    })
     wrist_buf = io.BytesIO()
     _build_synthetic_xray('wrist').save(wrist_buf, format='PNG')
     wrist_buf.seek(0)
-    res_wrist = client.post(
-        '/api/reports/upload',
-        data={'file': (wrist_buf, 'wrist_ap.png'), 'text': 'Distal radius wrist X-ray: scaphoid fracture suspected'},
-        content_type='multipart/form-data',
-    )
+    res_wrist = client.post('/api/reports/upload', data={'file': (wrist_buf, 'wrist_ap.png')}, content_type='multipart/form-data')
     assert res_wrist.status_code == 200
     rep_wrist = res_wrist.get_json()['report']
     assert rep_wrist['bone_part'] == 'wrist'
     assert 'wrist' in rep_wrist['condition_name'].lower()
 
     # 5. Normal hand X-ray -> must NEVER invent a fracture
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True, 'image_category': 'xray', 'anatomical_region': 'hand',
+        'projection_or_view': 'PA', 'image_quality': 'good', 'confidence': 0.92,
+        'fracture_or_acute_sign': 'none_visible',
+        'visual_findings_only': [{'structure': 'Hand Metacarpals & Phalanges', 'observation': 'Gross alignment preserved; no displaced fracture clearly seen on preview.', 'status': 'Normal'}],
+        'primary_summary': 'Hand radiograph without gross fracture visible.',
+        'uncertainty_notes': ['Subtle non-displaced hairline fractures cannot be excluded without full-resolution film review.'],
+        'suspected_severity': 'Normal',
+    })
     norm_buf = io.BytesIO()
     _build_synthetic_xray('hand').save(norm_buf, format='PNG')
     norm_buf.seek(0)
-    res_norm = client.post(
-        '/api/reports/upload',
-        data={
-            'file': (norm_buf, 'normal_hand_scan.png'),
-            'text': 'Normal Hand X-Ray. Bones are intact. No acute fracture or dislocation seen.',
-        },
-        content_type='multipart/form-data',
-    )
+    res_norm = client.post('/api/reports/upload', data={'file': (norm_buf, 'normal_hand_scan.png')}, content_type='multipart/form-data')
     assert res_norm.status_code == 200
     rep_norm = res_norm.get_json()['report']
     assert rep_norm['severity'] == 'Normal'
-    assert 'Normal' in rep_norm['condition_name']
-    assert 'no fracture' in rep_norm['condition_name'].lower()
+    assert rep_norm['bone_part'] == 'hand'
+    assert 'fracture' not in rep_norm['condition_name'].lower()
 
-    # 6. Unclear / low-contrast X-ray -> must request radiologist review & not guess
+    # 6. Unclear / poor-quality X-ray -> must request radiologist review & not guess
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True, 'image_category': 'xray', 'anatomical_region': 'uncertain',
+        'projection_or_view': 'Unknown', 'image_quality': 'poor', 'confidence': 0.28,
+        'fracture_or_acute_sign': 'uncertain',
+        'visual_findings_only': [],
+        'primary_summary': 'Severe low contrast and motion blur prevent anatomical identification.',
+        'uncertainty_notes': ['Blurry low-contrast image.'], 'suspected_severity': 'Verification Needed',
+    })
     unclear_buf = io.BytesIO()
     _build_synthetic_xray('unclear').save(unclear_buf, format='PNG')
     unclear_buf.seek(0)
-    res_unclear = client.post(
-        '/api/reports/upload',
-        data={'file': (unclear_buf, 'blurry_scan.png'), 'modality': 'xray'},
-        content_type='multipart/form-data',
-    )
+    res_unclear = client.post('/api/reports/upload', data={'file': (unclear_buf, 'blurry_scan.png')}, content_type='multipart/form-data')
     assert res_unclear.status_code == 200
     rep_unclear = res_unclear.get_json()['report']
     assert rep_unclear['severity'] == 'Verification Needed'
-    assert 'Unable to confidently identify the anatomical region' in rep_unclear['condition_name']
+    assert rep_unclear['bone_part'] is None
+    assert rep_unclear['recommended_organ_3d'] is None
     assert rep_unclear['uncertainty_and_safety']['radiologist_review_required'] is True
 
 
@@ -1306,9 +1427,17 @@ def test_independent_anatomical_validation_blocks_hand_foot_mismatch():
     assert 'Unable to confidently identify the anatomical region' in validated['condition_name']
 
 
-def test_supported_image_formats_jpg_jpeg_png_webp(client):
-    """Covers Requirements 7-10: JPG, JPEG, PNG, and WEBP image uploads all decode & analyze cleanly."""
+def test_supported_image_formats_jpg_jpeg_png_webp(client, monkeypatch):
+    """Covers JPG, JPEG, PNG, and WEBP image uploads decoding & Vision flow cleanly."""
     import io
+
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True, 'image_category': 'xray', 'anatomical_region': 'hand',
+        'projection_or_view': 'PA', 'image_quality': 'good', 'confidence': 0.90,
+        'fracture_or_acute_sign': 'none_visible',
+        'visual_findings_only': [{'structure': 'Hand', 'observation': 'Hand bones aligned visually.', 'status': 'Normal'}],
+        'primary_summary': 'Hand radiograph evaluated.', 'uncertainty_notes': [], 'suspected_severity': 'Normal',
+    })
     img = _build_synthetic_xray('hand')
 
     for ext, pil_fmt, mime in [
@@ -1478,30 +1607,36 @@ def test_pdf_digital_scanned_multipage_dr_lal_corrupted_and_unsupported(client, 
     assert 'unsupported' in res_unsup.get_json()['message'].lower()
 
 
-def test_sequential_uploads_zero_cross_contamination(client):
-    """Covers Requirements 17-18: Sequential uploads (Foot -> Hand X-ray; Blood Lab -> X-ray) never contaminate each other."""
+def test_sequential_uploads_zero_cross_contamination(client, monkeypatch):
+    """Sequential uploads (Foot -> Hand X-ray; Blood Lab -> X-ray) never contaminate each other."""
     import io
 
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True, 'image_category': 'xray', 'anatomical_region': 'foot',
+        'projection_or_view': 'AP', 'image_quality': 'good', 'confidence': 0.90,
+        'fracture_or_acute_sign': 'suspected',
+        'visual_findings_only': [{'structure': 'Metatarsal', 'observation': 'Focal discontinuity.', 'status': 'Possible Abnormality'}],
+        'primary_summary': 'Foot radiograph abnormality.', 'uncertainty_notes': [], 'suspected_severity': 'Severe',
+    })
     foot_buf = io.BytesIO()
     _build_synthetic_xray('foot').save(foot_buf, format='PNG')
     foot_buf.seek(0)
-    r1 = client.post(
-        '/api/reports/upload',
-        data={'file': (foot_buf, 'upload_1.png'), 'text': 'Foot X-ray: 5th metatarsal fracture'},
-        content_type='multipart/form-data',
-    )
+    r1 = client.post('/api/reports/upload', data={'file': (foot_buf, 'upload_1.png')}, content_type='multipart/form-data')
     assert r1.status_code == 200
     rep1 = r1.get_json()['report']
     assert rep1['bone_part'] == 'foot'
 
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True, 'image_category': 'xray', 'anatomical_region': 'hand',
+        'projection_or_view': 'PA', 'image_quality': 'good', 'confidence': 0.93,
+        'fracture_or_acute_sign': 'suspected',
+        'visual_findings_only': [{'structure': 'Hand Phalanges', 'observation': 'Focal phalangeal abnormality.', 'status': 'Possible Abnormality'}],
+        'primary_summary': 'Hand radiograph abnormality.', 'uncertainty_notes': [], 'suspected_severity': 'Severe',
+    })
     hand_buf = io.BytesIO()
     _build_synthetic_xray('hand').save(hand_buf, format='PNG')
     hand_buf.seek(0)
-    r2 = client.post(
-        '/api/reports/upload',
-        data={'file': (hand_buf, 'upload_2.png')},
-        content_type='multipart/form-data',
-    )
+    r2 = client.post('/api/reports/upload', data={'file': (hand_buf, 'upload_2.png')}, content_type='multipart/form-data')
     assert r2.status_code == 200
     rep2 = r2.get_json()['report']
     assert rep2['bone_part'] == 'hand'
@@ -1520,6 +1655,232 @@ def test_sequential_uploads_zero_cross_contamination(client):
     assert rep3['modality'] == 'blood_test'
     assert rep3.get('bone_part') is None
     assert len(rep3['parameters']) >= 2
+
+
+# ==============================================================================
+# 22. Gemini Vision Multi-Modality, Error/Rate-Limit, Mismatch & Anti-Simulation Tests
+# ==============================================================================
+
+def test_gemini_vision_modalities_leg_hand_chest_spine_head_mri_ct_usg_ecg(client, monkeypatch):
+    """Requirement 14: Tests leg, hand, chest, spine, head, MRI, CT, ultrasound, and ECG via Gemini Vision."""
+    import io
+    from PIL import Image, ImageDraw
+
+    # Use representative real X-ray images from backend/uploads where available, plus synthetic scans
+    uploads_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'uploads')
+    real_hand = os.path.join(uploads_dir, 'user_3_Screenshot_2026-12-12_133104.png')
+    real_leg = os.path.join(uploads_dir, 'user_3_Screenshot_2026-12-12_102945.png')
+    real_skull = os.path.join(uploads_dir, 'user_3_Screenshot_2026-12-12_122348.png')
+
+    scenarios = [
+        # (filename_override, file_path_or_none, gemini_response, expected_mod, expected_organ, expected_bone)
+        ('hand_scan.png', real_leg if os.path.exists(real_leg) else None, {
+            'is_medical_image': True, 'image_category': 'xray', 'anatomical_region': 'lower_leg',
+            'projection_or_view': 'AP/Lateral', 'image_quality': 'good', 'confidence': 0.94,
+            'fracture_or_acute_sign': 'suspected',
+            'visual_findings_only': [{'structure': 'Tibial Shaft', 'observation': 'Cortical discontinuity in mid tibia.', 'status': 'Possible Abnormality'}],
+            'primary_summary': 'Lower leg radiograph showing tibial shaft break; filename ignored.',
+            'uncertainty_notes': [], 'suspected_severity': 'Severe',
+        }, 'xray', 'bones', 'lower_leg'),
+        ('foot_fracture.png', real_hand if os.path.exists(real_hand) else None, {
+            'is_medical_image': True, 'image_category': 'xray', 'anatomical_region': 'hand',
+            'projection_or_view': 'PA', 'image_quality': 'good', 'confidence': 0.95,
+            'fracture_or_acute_sign': 'suspected',
+            'visual_findings_only': [{'structure': '5th Phalanx', 'observation': 'Suspected 5th phalanx cortical step-off.', 'status': 'Possible Abnormality'}],
+            'primary_summary': 'Hand radiograph with suspected finger fracture; filename ignored.',
+            'uncertainty_notes': [], 'suspected_severity': 'Severe',
+        }, 'xray', 'bones', 'hand'),
+        ('xray_chest.png', None, {
+            'is_medical_image': True, 'image_category': 'xray', 'anatomical_region': 'chest',
+            'projection_or_view': 'PA', 'image_quality': 'good', 'confidence': 0.90,
+            'fracture_or_acute_sign': 'not_applicable',
+            'visual_findings_only': [{'structure': 'Left Lung Base', 'observation': 'Patchy opacity in lower zone.', 'status': 'Possible Abnormality'}],
+            'primary_summary': 'Chest radiograph showing patchy opacity in lower lung zone.',
+            'uncertainty_notes': ['Clinical correlation needed.'], 'suspected_severity': 'Moderate',
+        }, 'xray', 'lungs', None),
+        ('xray_spine.png', None, {
+            'is_medical_image': True, 'image_category': 'xray', 'anatomical_region': 'spine',
+            'projection_or_view': 'Lateral', 'image_quality': 'good', 'confidence': 0.88,
+            'fracture_or_acute_sign': 'uncertain',
+            'visual_findings_only': [{'structure': 'Lumbar Vertebrae', 'observation': 'Anterior osteophytic lipping.', 'status': 'Possible Abnormality'}],
+            'primary_summary': 'Lateral lumbar spine radiograph with degenerative lipping.',
+            'uncertainty_notes': [], 'suspected_severity': 'Moderate',
+        }, 'xray', 'bones', 'spine'),
+        ('xray_head.png', real_skull if os.path.exists(real_skull) else None, {
+            'is_medical_image': True, 'image_category': 'xray', 'anatomical_region': 'skull',
+            'projection_or_view': 'Lateral', 'image_quality': 'good', 'confidence': 0.91,
+            'fracture_or_acute_sign': 'suspected',
+            'visual_findings_only': [{'structure': 'Parietal Bone', 'observation': 'Linear cranial vault lucency.', 'status': 'Possible Abnormality'}],
+            'primary_summary': 'Skull radiograph with linear cranial lucency.',
+            'uncertainty_notes': [], 'suspected_severity': 'Severe',
+        }, 'xray', 'bones', 'skull'),
+        ('brain_mri.png', None, {
+            'is_medical_image': True, 'image_category': 'mri', 'anatomical_region': 'brain',
+            'projection_or_view': 'Axial FLAIR', 'image_quality': 'good', 'confidence': 0.89,
+            'fracture_or_acute_sign': 'not_applicable',
+            'visual_findings_only': [{'structure': 'Cerebral Parenchyma', 'observation': 'Focal hyperintense lesion in left frontal region.', 'status': 'Possible Abnormality'}],
+            'primary_summary': 'Brain MRI showing focal frontal hyperintensity.',
+            'uncertainty_notes': ['Formal radiologist MRI read required.'], 'suspected_severity': 'Severe',
+        }, 'mri', 'brain', None),
+        ('kidney_ct.png', None, {
+            'is_medical_image': True, 'image_category': 'ct_scan', 'anatomical_region': 'kidneys',
+            'projection_or_view': 'Axial NCCT', 'image_quality': 'good', 'confidence': 0.86,
+            'fracture_or_acute_sign': 'not_applicable',
+            'visual_findings_only': [{'structure': 'Right Kidney', 'observation': 'Hyperdense focus within renal pelvis.', 'status': 'Possible Abnormality'}],
+            'primary_summary': 'CT scan localized to kidneys showing hyperdense focus.',
+            'uncertainty_notes': ['Size must be measured on calibrated PACS viewer.'], 'suspected_severity': 'Moderate',
+        }, 'ct_scan', 'kidneys', None),
+        ('liver_usg.png', None, {
+            'is_medical_image': True, 'image_category': 'ultrasound', 'anatomical_region': 'liver',
+            'projection_or_view': 'B-mode Subcostal', 'image_quality': 'moderate', 'confidence': 0.82,
+            'fracture_or_acute_sign': 'not_applicable',
+            'visual_findings_only': [{'structure': 'Hepatic Parenchyma', 'observation': 'Increased diffuse echogenicity.', 'status': 'Possible Abnormality'}],
+            'primary_summary': 'Ultrasound image localized to liver with increased echogenicity.',
+            'uncertainty_notes': ['Operator-dependent ultrasound sweep.'], 'suspected_severity': 'Mild',
+        }, 'ultrasound', 'liver', None),
+        ('heart_ecg.png', None, {
+            'is_medical_image': True, 'image_category': 'ecg', 'anatomical_region': 'heart',
+            'projection_or_view': '12-Lead Strip', 'image_quality': 'good', 'confidence': 0.87,
+            'fracture_or_acute_sign': 'not_applicable',
+            'visual_findings_only': [{'structure': 'Rhythm Trace', 'observation': 'Irregularly irregular QRS spacing noted.', 'status': 'Possible Abnormality'}],
+            'primary_summary': 'ECG strip showing irregular rhythm pattern requiring cardiology review.',
+            'uncertainty_notes': ['Baseline calibration must be verified on original strip.'], 'suspected_severity': 'Severe',
+        }, 'ecg', 'heart', None),
+    ]
+
+    for fn, path, v_payload, exp_mod, exp_org, exp_bone in scenarios:
+        _mock_gemini_vision(monkeypatch, lambda _b, p=v_payload: p)
+        if path:
+            with open(path, 'rb') as f:
+                img_bytes = f.read()
+        else:
+            tmp_im = Image.new('RGB', (220, 220), (18, 18, 18))
+            ImageDraw.Draw(tmp_im).rectangle([(40, 40), (180, 180)], fill=(195, 195, 195))
+            b = io.BytesIO()
+            tmp_im.save(b, format='PNG')
+            img_bytes = b.getvalue()
+
+        res = client.post(
+            '/api/reports/upload',
+            data={'file': (io.BytesIO(img_bytes), fn)},
+            content_type='multipart/form-data',
+        )
+        assert res.status_code == 200, f"Failed scenario {fn}: {res.get_json()}"
+        rep = res.get_json()['report']
+        assert rep['modality'] == exp_mod, (fn, rep['modality'])
+        assert rep['affected_organ'] == exp_org, (fn, rep['affected_organ'])
+        assert rep.get('bone_part') == exp_bone, (fn, rep.get('bone_part'))
+        assert rep['vision_analysis']['status'] == 'ok'
+        assert rep['validation']['vision_source'] == 'gemini_vision'
+        assert rep['uncertainty_and_safety']['radiologist_review_required'] is True
+
+
+def test_gemini_vision_missing_key_errors_timeout_and_rate_limits(client, monkeypatch):
+    """Verifies timeout, HTTP 429, HTTP 401, local rate limit, and missing-key lab continuity."""
+    import io
+    import urllib.error
+    from PIL import Image, ImageDraw
+    from services import gemini_vision_service
+
+    img = _build_synthetic_xray('hand')
+    def _post_img(fname='xray_scan.png', extra=None):
+        b = io.BytesIO()
+        img.save(b, format='PNG')
+        b.seek(0)
+        data = {'file': (b, fname)}
+        if extra:
+            data.update(extra)
+        return client.post('/api/reports/upload', data=data, content_type='multipart/form-data')
+
+    # 1. Missing GEMINI_API_KEY + lab report JPEG still extracts real biomarkers!
+    monkeypatch.delenv('GEMINI_API_KEY', raising=False)
+    lab_jpeg = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'uploads', 'user_3_WhatsApp_Image_2026-10-22_at_4.04.50_PM.jpeg')
+    if os.path.exists(lab_jpeg):
+        with open(lab_jpeg, 'rb') as f:
+            res_lab = client.post('/api/reports/upload', data={'file': (f, 'lal_lab.jpeg')}, content_type='multipart/form-data')
+        assert res_lab.status_code == 200
+        assert res_lab.get_json()['report']['modality'] == 'blood_test'
+        assert len(res_lab.get_json()['report']['parameters']) >= 1
+
+    # 2. Timeout -> Verification Needed, never invented Normal
+    gemini_vision_service._reset_rate_limiter_for_tests()
+    monkeypatch.setenv('GEMINI_API_KEY', 'test-key-timeout')
+    def _raise_timeout(*_a, **_kw):
+        raise TimeoutError('Read timed out')
+    monkeypatch.setattr(gemini_vision_service, '_call_gemini_generate_content', _raise_timeout)
+    r_to = _post_img()
+    assert r_to.status_code == 200
+    assert r_to.get_json()['report']['severity'] == 'Verification Needed'
+    assert r_to.get_json()['report']['image_interpretation']['status'] == 'timeout'
+
+    # 3. HTTP 429 Rate limit -> safe Verification Needed
+    def _raise_429(*_a, **_kw):
+        raise urllib.error.HTTPError('https://generativelanguage.googleapis.com/', 429, 'Too Many Requests', {}, None)
+    monkeypatch.setattr(gemini_vision_service, '_call_gemini_generate_content', _raise_429)
+    r_429 = _post_img()
+    assert r_429.status_code == 200
+    assert r_429.get_json()['report']['severity'] == 'Verification Needed'
+    assert r_429.get_json()['report']['image_interpretation']['status'] == 'rate_limited'
+
+    # 4. Local RPM sliding-window rate limit
+    monkeypatch.setenv('GEMINI_VISION_RPM_LIMIT', '1')
+    gemini_vision_service._reset_rate_limiter_for_tests()
+    _mock_gemini_vision(monkeypatch, lambda _b: {
+        'is_medical_image': True, 'image_category': 'xray', 'anatomical_region': 'hand',
+        'image_quality': 'good', 'confidence': 0.90, 'fracture_or_acute_sign': 'none_visible',
+        'visual_findings_only': [], 'primary_summary': 'Hand view', 'uncertainty_notes': [], 'suspected_severity': 'Normal',
+    })
+    assert _post_img().get_json()['report']['bone_part'] == 'hand'
+    r_rpm = _post_img()
+    assert r_rpm.get_json()['report']['image_interpretation']['status'] == 'rate_limited'
+    assert r_rpm.get_json()['report']['severity'] == 'Verification Needed'
+
+
+def test_validation_service_cross_compartment_and_no_fake_radiology_defaults(client):
+    """Verifies cross-compartment validation blocking and zero fabricated Normal defaults in imaging text mode."""
+    from services.validation_service import validate_radiology_output
+
+    for vis_reg, bad_prop, bad_cond in [
+        ('chest', 'knee', 'Suspected Knee Fracture'),
+        ('skull', 'lower_leg', 'Lower Leg Tibia Fracture'),
+        ('spine', 'hand', 'Hand Fracture'),
+    ]:
+        blocked = validate_radiology_output(
+            {
+                'modality': 'xray', 'condition_name': bad_cond, 'affected_organ': 'bones',
+                'bone_part': bad_prop, 'anatomical_region': bad_prop, 'severity': 'Severe',
+                'primary_finding': bad_cond, 'simple_explanation': {'en': bad_cond},
+            },
+            vision_result={
+                'status': 'ok', 'is_medical_image': True, 'image_category': 'xray',
+                'anatomical_region': vis_reg, 'confidence': 0.91, 'confidence_label': 'high', 'image_quality': 'good',
+            },
+        )
+        assert blocked['validation']['status'] == 'failed_blocked'
+        assert blocked['severity'] == 'Verification Needed'
+        assert blocked['bone_part'] is None
+
+    # Text-only empty/ambiguous MRI/CT/USG/ECG must return Verification Needed (NOT fabricated Normal!)
+    for mod in ('mri', 'ct_scan', 'ultrasound', 'ecg'):
+        res = client.post('/api/reports/analyze', json={'modality': mod, 'text': 'Patient copy header only'})
+        assert res.status_code == 200
+        rep = res.get_json()['report']
+        assert rep['severity'] == 'Verification Needed'
+        assert rep['recommended_organ_3d'] is None
+
+
+def test_frontend_never_exposes_gemini_api_key():
+    """Requirement 2: GEMINI_API_KEY must stay strictly backend-only and never appear in frontend code."""
+    fe_root = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'frontend', 'src')
+    for root, _, files in os.walk(fe_root):
+        for fn in files:
+            if fn.endswith(('.js', '.jsx', '.ts', '.tsx')):
+                full = os.path.join(root, fn)
+                with open(full, 'r', encoding='utf-8', errors='ignore') as f:
+                    content = f.read()
+                assert 'GEMINI_API_KEY' not in content, f"Secret leaked in {full}"
+                assert 'generativelanguage.googleapis.com' not in content, f"Direct API URL in {full}"
+
 
 
 

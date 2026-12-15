@@ -47,6 +47,15 @@ const ORGAN_CAMERA_PRESETS = {
 
 function detectTargetBonePart(pathologyData) {
   if (!pathologyData) return null;
+  // Never guess a bone part from regex when region verification failed or is uncertain
+  const isBlockedOrUncertain =
+    pathologyData?.validation?.status === 'failed_blocked' ||
+    String(pathologyData?.anatomical_region || '').toLowerCase() === 'uncertain' ||
+    String(pathologyData?.severity || '').toLowerCase().includes('verification');
+  if (isBlockedOrUncertain && !pathologyData.bone_part && !pathologyData.canvas_bone_part) {
+    return null;
+  }
+
   const rawPart = pathologyData.canvas_bone_part || pathologyData.bone_part;
   if (rawPart) {
     const p = String(rawPart).trim().toLowerCase();
@@ -60,10 +69,12 @@ function detectTargetBonePart(pathologyData) {
       shoulder: 'arm',
       pelvis: 'femur',
       chest: 'ribs',
-      uncertain: 'general',
+      uncertain: null,
+      general: null,
     };
-    return aliasMap[p] || p;
+    return Object.prototype.hasOwnProperty.call(aliasMap, p) ? aliasMap[p] : p;
   }
+  if (isBlockedOrUncertain) return null;
 
   const detailsStr = Array.isArray(pathologyData.pathological_details)
     ? pathologyData.pathological_details.map(d => `${d.region || ''} ${d.finding || ''}`).join(' ')
@@ -2321,7 +2332,14 @@ export default function Anatomy3DCanvas({
 
   // Active target organ: either from report highlight or user selection
   const effectiveOrgan = highlightedOrgan || selectedOrgan;
+  const isVerifiedAnatomy = Boolean(
+    pathologyData &&
+    pathologyData?.validation?.status !== 'failed_blocked' &&
+    String(pathologyData?.anatomical_region || '').toLowerCase() !== 'uncertain' &&
+    String(pathologyData?.severity || '').toLowerCase() !== 'verification needed'
+  );
   const hasActiveProblem = Boolean(
+    isVerifiedAnatomy &&
     pathologyData && (
       (pathologyData.severity && !['normal', 'verification needed'].includes(pathologyData.severity.toLowerCase())) ||
       (Array.isArray(pathologyData.parameters) && pathologyData.parameters.some(p => p.status !== 'Normal'))

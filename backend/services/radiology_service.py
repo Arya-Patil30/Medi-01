@@ -134,18 +134,83 @@ BONE_REGION_METADATA = {
         'extremity': 'cranial',
         'organ': 'bones',
     },
+    'brain': {
+        'label': 'Brain & Intracranial Cavity',
+        'canvas_part': 'skull',
+        'extremity': 'cranial',
+        'organ': 'brain',
+    },
+    'heart': {
+        'label': 'Heart & Cardiovascular Chambers',
+        'canvas_part': 'ribs',
+        'extremity': 'thoracic',
+        'organ': 'heart',
+    },
+    'lungs': {
+        'label': 'Lungs & Pulmonary Parenchyma',
+        'canvas_part': 'ribs',
+        'extremity': 'thoracic',
+        'organ': 'lungs',
+    },
+    'liver': {
+        'label': 'Liver & Hepatobiliary System',
+        'canvas_part': 'ribs',
+        'extremity': 'abdominal',
+        'organ': 'liver',
+    },
+    'kidneys': {
+        'label': 'Kidneys & Urinary Tract',
+        'canvas_part': 'spine',
+        'extremity': 'abdominal',
+        'organ': 'kidneys',
+    },
+    'stomach': {
+        'label': 'Stomach & Upper GI Tract',
+        'canvas_part': 'ribs',
+        'extremity': 'abdominal',
+        'organ': 'stomach',
+    },
+    'intestines': {
+        'label': 'Intestines & Colon',
+        'canvas_part': 'ribs',
+        'extremity': 'abdominal',
+        'organ': 'intestines',
+    },
+    'abdomen': {
+        'label': 'Abdominal Cavity & Pelvic Viscera',
+        'canvas_part': 'ribs',
+        'extremity': 'abdominal',
+        'organ': 'stomach',
+    },
 }
 
 
 def has_validated_radiology_model() -> bool:
     """
-    Returns True only when a dedicated validated diagnostic radiology model/service
-    is explicitly configured in the runtime environment.
+    Returns True only when a genuine medical vision model/service (Gemini Vision
+    via GEMINI_API_KEY or external radiology endpoint) is configured on the backend.
     """
+    from services.gemini_vision_service import is_gemini_vision_configured
+
     return bool(
-        os.environ.get('MEDIKIOSK_RADIOLOGY_MODEL_ENDPOINT', '').strip()
+        is_gemini_vision_configured()
+        or os.environ.get('MEDIKIOSK_RADIOLOGY_MODEL_ENDPOINT', '').strip()
         or os.environ.get('RADIOLOGY_VISION_API_URL', '').strip()
     )
+
+
+def interpret_medical_image_evidence(file_path: str) -> Dict[str, Any]:
+    """
+    Runs real image understanding via Gemini Vision (server-side only) combined with
+    local pixel quality screening. Never substitutes simulated findings or pixel
+    heuristics when Gemini Vision is unconfigured or fails.
+    """
+    from services.gemini_vision_service import analyze_medical_image_with_gemini
+
+    quality_info = assess_radiograph_quality(file_path)
+    vision_res = analyze_medical_image_with_gemini(file_path)
+    vision_res['local_quality'] = quality_info
+    return vision_res
 
 
 def open_thumbnail_rgb_safe(file_path: str, max_dim: int = 260) -> Tuple[Optional[Image.Image], Tuple[int, int]]:

@@ -9,6 +9,8 @@ from services.ocr_service import extract_text_from_file, extract_text_from_file_
 from services.radiology_service import (
     is_radiograph_image,
     detect_radiograph_anatomy_v2,
+    interpret_medical_image_evidence,
+    SUPPORTED_IMAGE_EXTENSIONS,
 )
 from services.medical_ai_service import process_medical_report, DEMO_SCENARIOS
 from services.firebase_service import save_doc_to_firestore
@@ -80,8 +82,10 @@ def upload_and_analyze_report(current_user):
     resolved_filename = _resolve_upload_filename(file) if file else ''
     filename_hint = f"{resolved_filename} {title}".strip() if file else (title or "")
     is_radiograph = False
+    is_image_upload = False
     visual_bone_part = None
     visual_anatomy = None
+    vision_result = None
     file_info = None
 
     if file and (file.filename or resolved_filename):
@@ -113,12 +117,28 @@ def upload_and_analyze_report(current_user):
                     'message': ocr_detail.get('message') or ocr_detail.get('error'),
                 }), 400
 
-            is_radiograph = is_radiograph_image(full_path)
-            if is_radiograph:
-                visual_anatomy = detect_radiograph_anatomy_v2(full_path)
-                detected_reg = visual_anatomy.get('region')
-                if not bone_part_hint and detected_reg and detected_reg != 'uncertain':
-                    visual_bone_part = detected_reg
+            ext_dot = os.path.splitext(full_path or '')[1].lower()
+            is_image_upload = ext_dot in SUPPORTED_IMAGE_EXTENSIONS
+            if is_image_upload:
+                vision_result = interpret_medical_image_evidence(full_path)
+                is_radiograph = bool(
+                    vision_result.get('status') == 'ok'
+                    and vision_result.get('image_category') in ('xray', 'mri', 'ct_scan', 'ultrasound')
+                ) or is_radiograph_image(full_path)
+                if vision_result.get('status') == 'ok':
+                    v_reg = vision_result.get('anatomical_region')
+                    visual_anatomy = {
+                        'region': v_reg,
+                        'confidence': vision_result.get('confidence', 0.0),
+                        'confidence_label': vision_result.get('confidence_label', 'low'),
+                        'quality': {
+                            'quality': vision_result.get('image_quality', 'moderate'),
+                            'issues': vision_result.get('quality_notes', []),
+                        },
+                        'source': 'gemini_vision',
+                    }
+                    if not bone_part_hint and v_reg and v_reg != 'uncertain':
+                        visual_bone_part = v_reg
 
             file_text = ocr_detail.get('text') or ''
             if file_text:
@@ -134,7 +154,7 @@ def upload_and_analyze_report(current_user):
                 'size_bytes': os.path.getsize(full_path) if os.path.exists(full_path) else 0,
             }
 
-    # Process through Medical AI Service (guarantees modality-appropriate analysis + independent safety gate)
+    # Process through Medical AI Service (guarantees Vision-first modality & independent safety gate)
     analysis = process_medical_report(
         text=extracted_text,
         filename=filename_hint,
@@ -145,6 +165,8 @@ def upload_and_analyze_report(current_user):
         visual_bone_part=visual_bone_part,
         visual_anatomy=visual_anatomy,
         file_info=file_info,
+        vision_result=vision_result,
+        is_image_upload=is_image_upload,
     )
 
     detected_modality = analysis.get('modality', 'blood_test')
@@ -229,6 +251,8 @@ def upload_and_analyze_report(current_user):
         'ocr_status': analysis.get('ocr_status', 'success'),
         'pathological_details': analysis.get('pathological_details'),
         'radiology_assessment': analysis.get('radiology_assessment'),
+        'vision_analysis': analysis.get('vision_analysis'),
+        'image_interpretation': analysis.get('image_interpretation'),
         'validation': analysis.get('validation'),
         'extracted_report_data': analysis.get('extracted_report_data'),
         'ai_interpretation': analysis.get('ai_interpretation'),

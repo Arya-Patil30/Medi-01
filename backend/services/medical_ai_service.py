@@ -360,6 +360,356 @@ def detect_report_modality(text: str, filename: str = "", is_radiograph: bool = 
 # 2. RADIOLOGICAL & IMAGING ANALYSIS ENGINES
 # ==============================================================================
 
+def build_vision_image_report(
+    vision_result: Dict[str, Any],
+    text: str = "",
+    explicit_modality: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Converts structured Gemini Vision output (or explicit unavailability/error status)
+    into a safe, evidence-grounded MediKiosk clinical report payload.
+    Never invents measurements, fractures, or normal findings.
+    """
+    status = (vision_result or {}).get('status') or 'error'
+    configured = bool((vision_result or {}).get('configured'))
+    provider = (vision_result or {}).get('provider') or 'gemini_vision'
+    local_q = (vision_result or {}).get('local_quality') or {}
+
+    if status != 'ok':
+        err_msg = (vision_result or {}).get('message') or (
+            'Medical image interpretation is unavailable. Please upload a written clinical report or try again later.'
+        )
+        return {
+            'modality': explicit_modality or 'xray',
+            'modality_display': 'Medical Image Review (Interpretation Unavailable)',
+            'condition_name': 'Medical Image Interpretation Unavailable — Verification Needed',
+            'affected_organ': 'general',
+            'organ_display': 'Unverified (Image Interpretation Unavailable)',
+            'bone_part': None,
+            'canvas_bone_part': None,
+            'anatomical_region': 'uncertain',
+            'severity': 'Verification Needed',
+            'urgency': err_msg,
+            'primary_finding': err_msg,
+            'simple_explanation': {
+                'en': err_msg,
+                'hi': 'मेडिकल इमेज विश्लेषण अभी उपलब्ध नहीं है। कृपया लिखित रिपोर्ट अपलोड करें या योग्य डॉक्टर/रेडियोलॉजिस्ट से जांच कराएं।',
+                'mr': 'वैद्यकीय फोटो विश्लेषण सध्या उपलब्ध नाही. कृपया लिखित अहवाल अपलोड करा किंवा तज्ज्ञ डॉक्टरांचा सल्ला घ्या.',
+            },
+            'pathological_details': [
+                {'region': 'Image Interpretation Status', 'finding': err_msg, 'status': 'Verification Needed'}
+            ],
+            'radiology_assessment': {
+                'anatomical_region': 'uncertain',
+                'image_quality': local_q.get('quality', 'unknown'),
+                'quality_notes': local_q.get('issues', []),
+                'possible_fracture_lines': 'Indeterminate — image interpretation unavailable',
+                'imaging_model_configured': configured,
+            },
+            'image_interpretation': {
+                'status': status,
+                'configured': configured,
+                'provider': provider,
+                'message': err_msg,
+            },
+            'vision_analysis': {
+                'status': status,
+                'configured': configured,
+                'provider': provider,
+                'confidence': 0.0,
+                'image_quality': local_q.get('quality', 'unknown'),
+                'uncertainty_notes': [err_msg],
+            },
+            'specialist_recommended': 'Radiologist / Qualified Physician',
+            'specialist_qualification': 'MBBS + MD (Radiodiagnosis / General Medicine)',
+            'specialist_reason': 'Automated image analysis is unavailable; direct qualified physician/radiologist review is required.',
+            'recommended_organ_3d': None,
+        }
+
+    is_med = bool(vision_result.get('is_medical_image'))
+    img_cat = (vision_result.get('image_category') or 'uncertain').lower()
+    region = (vision_result.get('anatomical_region') or 'uncertain').lower()
+    conf = float(vision_result.get('confidence') or 0.0)
+    qual = (vision_result.get('image_quality') or 'moderate').lower()
+    qual_notes = vision_result.get('quality_notes') or []
+    findings = vision_result.get('visual_findings_only') or []
+    fracture_sign = (vision_result.get('fracture_or_acute_sign') or 'uncertain').lower()
+    primary_summary = (vision_result.get('primary_summary') or '').strip()
+    uncertainties = list(vision_result.get('uncertainty_notes') or [])
+    projection = vision_result.get('projection_or_view') or 'Unspecified'
+
+    if not is_med or img_cat == 'non_medical':
+        rej_msg = 'Uploaded image does not appear to be a valid medical scan or clinical report. Please upload a clear medical image or PDF.'
+        return {
+            'modality': 'xray',
+            'modality_display': 'Unsupported / Non-Medical Image',
+            'condition_name': rej_msg,
+            'affected_organ': 'general',
+            'organ_display': 'Non-Medical Image (Rejected)',
+            'bone_part': None,
+            'canvas_bone_part': None,
+            'anatomical_region': 'uncertain',
+            'severity': 'Verification Needed',
+            'urgency': 'Upload a genuine medical X-ray, MRI, CT, ultrasound, ECG, or lab report.',
+            'primary_finding': rej_msg,
+            'simple_explanation': {
+                'en': rej_msg,
+                'hi': 'अपलोड की गई छवि कोई मेडिकल स्कैन या रिपोर्ट नहीं लगती। कृपया सही मेडिकल दस्तावेज़ अपलोड करें।',
+                'mr': 'अपलोड केलेला फोटो वैद्यकीय स्कॅन किंवा अहवाल असल्याचे दिसत नाही. कृपया योग्य वैद्यकीय अहवाल अपलोड करा.',
+            },
+            'pathological_details': [
+                {'region': 'Image Screening', 'finding': rej_msg, 'status': 'Verification Needed'}
+            ],
+            'image_interpretation': {
+                'status': 'rejected_non_medical',
+                'configured': True,
+                'provider': provider,
+                'confidence': conf,
+                'message': rej_msg,
+            },
+            'vision_analysis': vision_result,
+            'specialist_recommended': 'General Physician (Report Review)',
+            'specialist_qualification': 'MBBS or MD (General Medicine)',
+            'specialist_reason': 'Uploaded file was rejected as non-medical or unreadable.',
+            'recommended_organ_3d': None,
+        }
+
+    # Confidence or quality gate
+    if qual == 'poor' or conf < 0.55 or region == 'uncertain' or img_cat == 'uncertain':
+        unclear_msg = (
+            'Unable to confidently identify the anatomical region or interpret image quality safely. '
+            'Please upload a clearer image or request radiologist review.'
+        )
+        return {
+            'modality': img_cat if img_cat in ('xray', 'mri', 'ct_scan', 'ultrasound', 'ecg') else 'xray',
+            'modality_display': 'Medical Image Review (Confidence / Quality Gate)',
+            'condition_name': unclear_msg,
+            'affected_organ': 'general',
+            'organ_display': 'Unclear Anatomical Region (Radiologist Review Needed)',
+            'bone_part': None,
+            'canvas_bone_part': None,
+            'anatomical_region': 'uncertain',
+            'severity': 'Verification Needed',
+            'urgency': 'Qualified radiologist review recommended; upload a sharper full-frame medical image.',
+            'primary_finding': primary_summary or unclear_msg,
+            'simple_explanation': {
+                'en': f"{unclear_msg} (Model confidence: {int(round(conf * 100))}%, quality: {qual}).",
+                'hi': 'छवि की गुणवत्ता या शारीरिक अंग की स्पष्ट पहचान कम विश्वास स्तर के कारण संभव नहीं है। कृपया स्पष्ट छवि अपलोड करें या रेडियोलॉजिस्ट से जांच कराएं।',
+                'mr': 'फोटोची स्पष्टता किंवा शरीराचा नेमका भाग कमी खात्रीमुळे निश्चित करता आला नाही. कृपया स्पष्ट फोटो अपलोड करा किंवा रेडिओलॉजिस्टचा सल्ला घ्या.',
+            },
+            'pathological_details': [
+                {
+                    'region': 'Image Quality & Confidence Check',
+                    'finding': f"Confidence {int(round(conf * 100))}% ({qual} quality). " + ("; ".join(uncertainties or qual_notes) or unclear_msg),
+                    'status': 'Verification Needed',
+                }
+            ],
+            'radiology_assessment': {
+                'anatomical_region': 'uncertain',
+                'projection_or_view': projection,
+                'image_quality': qual,
+                'quality_notes': qual_notes,
+                'confidence': conf,
+                'imaging_model_configured': True,
+            },
+            'image_interpretation': {
+                'status': 'low_confidence',
+                'configured': True,
+                'provider': provider,
+                'confidence': conf,
+                'image_quality': qual,
+                'message': unclear_msg,
+            },
+            'vision_analysis': vision_result,
+            'specialist_recommended': 'Radiologist / Qualified Specialist',
+            'specialist_qualification': 'MBBS + MD (Radiodiagnosis)',
+            'specialist_reason': 'Low-confidence or poor-quality image requires qualified human radiologist interpretation.',
+            'recommended_organ_3d': None,
+        }
+
+    # Map verified Gemini Vision category + anatomical region to 3D twin & clinical metadata
+    bone_regions = {
+        'thumb', 'hand', 'fingers', 'palm', 'wrist', 'forearm', 'elbow', 'shoulder', 'arm',
+        'foot', 'toes', 'ankle', 'lower_leg', 'knee', 'femur', 'pelvis', 'spine', 'ribs', 'skull',
+    }
+    canvas_bone_map = {
+        'fingers': 'hand', 'palm': 'hand',
+        'wrist': 'forearm', 'elbow': 'arm', 'shoulder': 'arm',
+        'ankle': 'foot', 'toes': 'foot', 'pelvis': 'femur', 'chest': 'ribs',
+    }
+    region_labels = {
+        'thumb': 'Thumb (1st Metacarpal / Phalanx)',
+        'hand': 'Hand (Metacarpals & Phalanges)',
+        'fingers': 'Fingers (Phalanges)',
+        'palm': 'Palm / Metacarpals',
+        'wrist': 'Wrist (Carpals / Distal Radius & Ulna)',
+        'forearm': 'Forearm (Radius & Ulna)',
+        'elbow': 'Elbow Joint',
+        'shoulder': 'Shoulder / Clavicle',
+        'arm': 'Upper Arm / Humerus',
+        'foot': 'Foot (Metatarsals & Phalanges)',
+        'toes': 'Toes (Foot Phalanges)',
+        'ankle': 'Ankle Joint (Malleoli & Talus)',
+        'lower_leg': 'Lower Leg (Tibia & Fibula)',
+        'knee': 'Knee Joint (Patella)',
+        'femur': 'Femur (Thigh Bone)',
+        'pelvis': 'Pelvis & Hip',
+        'spine': 'Spinal Column (Vertebrae)',
+        'ribs': 'Thoracic Ribcage / Sternum',
+        'chest': 'Chest / Thorax (Lungs & Heart)',
+        'skull': 'Skull / Cranium & Facial Bones',
+        'brain': 'Brain & Intracranial Cavity',
+        'heart': 'Heart & Cardiovascular Chambers',
+        'lungs': 'Lungs & Pleural Cavity',
+        'liver': 'Liver & Hepatobiliary System',
+        'kidneys': 'Kidneys & Urinary Tract',
+        'stomach': 'Stomach & Upper GI Tract',
+        'intestines': 'Intestines & Colon',
+        'abdomen': 'Abdominal Viscera',
+    }
+    region_title = region_labels.get(region, region.replace('_', ' ').title())
+
+    organ_map = {
+        'chest': 'lungs', 'lungs': 'lungs',
+        'heart': 'heart',
+        'brain': 'brain',
+        'liver': 'liver',
+        'kidneys': 'kidneys',
+        'stomach': 'stomach', 'abdomen': 'stomach',
+        'intestines': 'intestines',
+    }
+    if img_cat == 'ecg':
+        affected_organ = 'heart'
+    elif region in bone_regions:
+        affected_organ = 'bones'
+    else:
+        affected_organ = organ_map.get(region, 'general')
+
+    bone_part = region if (affected_organ == 'bones' and region in bone_regions) else None
+    canvas_bone = canvas_bone_map.get(bone_part, bone_part) if bone_part else None
+
+    sev = vision_result.get('suspected_severity') or 'Verification Needed'
+    has_abnormal = any(f.get('status') == 'Possible Abnormality' for f in findings)
+    has_uncertain_finding = any(f.get('status') == 'Uncertain' for f in findings) or fracture_sign == 'uncertain'
+    if fracture_sign == 'suspected' and sev in ('Normal', 'Verification Needed'):
+        sev = 'Severe'
+    elif has_abnormal and sev == 'Normal':
+        sev = 'Moderate'
+    elif has_uncertain_finding and sev == 'Normal':
+        sev = 'Verification Needed'
+
+    mod_titles = {
+        'xray': f'Radiograph / X-Ray ({region_title})',
+        'mri': f'MRI Study ({region_title})',
+        'ct_scan': f'CT Scan ({region_title})',
+        'ultrasound': f'Ultrasound Study ({region_title})',
+        'ecg': 'Electrocardiogram (ECG)',
+    }
+    mod_display = mod_titles.get(img_cat, f'Medical Image ({region_title})')
+
+    if sev == 'Normal' and not has_abnormal and fracture_sign == 'none_visible':
+        cond_name = f'{region_title} {img_cat.upper()} — No Acute Visual Abnormality Noted (AI Screening)'
+    elif sev == 'Verification Needed':
+        cond_name = f'{region_title} {img_cat.upper()} — Specialist Review Needed'
+    else:
+        cond_name = f'Possible Finding in {region_title} (AI Visual Observation — Unconfirmed)'
+
+    obs_details = [
+        {
+            'region': f.get('structure') or region_title,
+            'finding': f.get('observation') or 'Observed visually.',
+            'status': 'Abnormal' if f.get('status') == 'Possible Abnormality' else ('Verification Needed' if f.get('status') == 'Uncertain' else 'Normal'),
+        }
+        for f in findings
+        if f.get('observation')
+    ]
+    if not obs_details:
+        obs_details = [{
+            'region': region_title,
+            'finding': primary_summary or 'Anatomical region localized visually; clinical correlation by a qualified physician required.',
+            'status': 'Verification Needed' if sev == 'Verification Needed' else 'Normal',
+        }]
+
+    summary_text = primary_summary or (
+        f"Visual image analysis ({projection}) localized {region_title} with {int(round(conf * 100))}% confidence."
+    )
+
+    spec_map = {
+        'bones': ('Orthopedic Surgeon / Radiologist', 'MBBS + MS (Orthopaedics) / MD (Radiodiagnosis)', f'Confirm visual findings on {region_title} and guide clinical management.'),
+        'lungs': ('Pulmonologist / Radiologist', 'MBBS + MD (Pulmonary Medicine / Radiodiagnosis)', 'Correlate thoracic imaging with clinical symptoms and auscultation.'),
+        'heart': ('Cardiologist', 'MBBS + MD + DM (Cardiology)', 'Review cardiac rhythm/silhouette directly with clinical ECG/echo correlation.'),
+        'brain': ('Neurologist / Radiologist', 'MBBS + MD + DM (Neurology) / MD (Radiodiagnosis)', 'Qualified neuroimaging specialist review required.'),
+        'liver': ('Gastroenterologist / Radiologist', 'MBBS + MD + DM (Gastroenterology)', 'Correlate hepatobiliary ultrasound/CT with liver panel.'),
+        'kidneys': ('Nephrologist / Urologist', 'MBBS + DM (Nephrology) / MCh (Urology)', 'Correlate renal findings with urinalysis and creatinine.'),
+    }
+    spec_title, spec_qual, spec_reason = spec_map.get(
+        affected_organ,
+        ('Radiologist / General Physician', 'MBBS + MD', 'Clinical review by a qualified doctor required.'),
+    )
+    if bone_part == 'skull':
+        spec_title = 'Neurosurgeon / Orthopedic Craniofacial Trauma Surgeon'
+        spec_qual = 'MBBS + MS / MCh (Neurosurgery)'
+
+    urgency_msg = (
+        'Urgent qualified clinician / emergency evaluation recommended.'
+        if sev in ('Critical', 'Severe') else
+        'AI screening observation only — consult a qualified radiologist or specialist for confirmation.'
+    )
+
+    return {
+        'modality': img_cat,
+        'modality_display': mod_display,
+        'condition_name': cond_name,
+        'affected_organ': affected_organ,
+        'organ_display': region_title,
+        'bone_part': bone_part,
+        'canvas_bone_part': canvas_bone,
+        'anatomical_region': region,
+        'severity': sev,
+        'urgency': urgency_msg,
+        'primary_finding': summary_text,
+        'simple_explanation': {
+            'en': (
+                f"{summary_text} Confidence: {int(round(conf * 100))}% (Image quality: {qual}). "
+                "Note: This is an AI-assisted visual observation, NOT a confirmed medical diagnosis."
+            ),
+            'hi': (
+                f"इमेज विश्लेषण में अंग '{region_title}' पहचाना गया (विश्वास स्तर: {int(round(conf * 100))}%, गुणवत्ता: {qual})। "
+                f"{summary_text} कृपया पुष्टि के लिए डॉक्टर/रेडियोलॉजिस्ट से जांच कराएं।"
+            ),
+            'mr': (
+                f"फोटो विश्लेषणात '{region_title}' ओळखला गेला (खात्री: {int(round(conf * 100))}%, गुणवत्ता: {qual}). "
+                f"{summary_text} अंतिम निदानासाठी डॉक्टरांचा सल्ला घ्या."
+            ),
+        },
+        'pathological_details': obs_details,
+        'radiology_assessment': {
+            'anatomical_region': region,
+            'projection_or_view': projection,
+            'image_quality': qual,
+            'quality_notes': qual_notes,
+            'confidence': conf,
+            'possible_fracture_lines': fracture_sign,
+            'imaging_model_configured': True,
+        },
+        'image_interpretation': {
+            'status': 'ok',
+            'configured': True,
+            'provider': provider,
+            'model': vision_result.get('model'),
+            'confidence': conf,
+            'image_quality': qual,
+            'projection_or_view': projection,
+            'uncertainty_notes': uncertainties,
+        },
+        'vision_analysis': vision_result,
+        'specialist_recommended': spec_title,
+        'specialist_qualification': spec_qual,
+        'specialist_reason': spec_reason,
+        'recommended_organ_3d': None if affected_organ == 'general' else affected_organ,
+    }
+
+
 def analyze_xray(
     text: str,
     filename: str = "",
@@ -478,32 +828,30 @@ def analyze_xray(
     else:
         resolved_region = 'general'
 
-    # Check for Pneumonia / Lung Consolidation (negation-aware)
+    # Check for Pneumonia / Lung Consolidation (negation-aware, evidence-grounded — no fabricated lobe/CTR values)
     if not valid_hint and _has_positive_finding(txt, ['pneumonia', 'consolidation', 'infiltrate', 'opacit', 'haziness', 'air bronchogram']):
+        imp = _extract_impression_line(text) or 'Written report describes pulmonary opacity / consolidation or pneumonic infiltrate.'
         return {
             'modality': 'xray',
             'modality_display': 'Chest X-Ray (CXR)',
-            'condition_name': 'Lobar Pneumonia / Pulmonary Consolidation',
+            'condition_name': 'Reported Pulmonary Consolidation / Pneumonia Findings',
             'affected_organ': 'lungs',
             'organ_display': 'Lungs (Pulmonary System)',
             'anatomical_region': 'chest',
             'severity': 'Severe',
             'urgency': 'Prompt medical attention required within 24 hours',
-            'primary_finding': 'Dense alveolar consolidation identified in lung parenchyma consistent with acute pulmonary infection.',
+            'primary_finding': imp,
             'simple_explanation': {
-                'en': 'The X-ray shows an area of inflammation and fluid buildup in your lungs, usually caused by a chest infection or pneumonia. This makes breathing more difficult.',
-                'hi': 'एक्स-रे में फेफड़ों के एक हिस्से में सूजन और तरल जमाव (कफ) दिख रहा है, जो निमोनिया या संक्रमण का संकेत है।',
-                'mr': 'क्ष-किरण (X-Ray) तपासणीत फुफ्फुसांमध्ये संसर्ग आणि कफ साचल्याचे दिसत असून हे न्यूमोनियाचे लक्षण आहे.'
+                'en': f'The report mentions findings compatible with lung infection/consolidation: {imp}. Consult a pulmonologist or physician promptly.',
+                'hi': f'लिखित रिपोर्ट में फेफड़ों के संक्रमण/निमोनिया का उल्लेख है ({imp})। कृपया तुरंत डॉक्टर से परामर्श लें।',
+                'mr': f'अहवालात फुफ्फुसांच्या संसर्गाचा/न्यूमोनियाचा उल्लेख आहे ({imp}). कृपया तात्काळ डॉक्टरांचा सल्ला घ्या.'
             },
             'pathological_details': [
-                {'region': 'Right Lower Lobe', 'finding': 'Patchy alveolar opacity with air bronchograms', 'status': 'Abnormal'},
-                {'region': 'Pleural Angles', 'finding': 'Costophrenic angles sharp, no massive effusion', 'status': 'Normal'},
-                {'region': 'Cardiac Silhouette', 'finding': 'Normal cardiothoracic ratio (< 0.50)', 'status': 'Normal'},
-                {'region': 'Bony Thorax', 'finding': 'Ribcage intact without fracture', 'status': 'Normal'}
+                {'region': 'Stated Chest Finding', 'finding': imp, 'status': 'Abnormal'},
             ],
             'specialist_recommended': 'Pulmonologist / Chest Physician',
             'specialist_qualification': 'MBBS + MD (Respiratory / Pulmonary Medicine) or DNB',
-            'specialist_reason': 'Requires clinical auscultation, sputum microbiological assessment, and targeted antibiotic therapy to clear the lung infection.',
+            'specialist_reason': 'Requires clinical auscultation, physician review of the actual radiograph, and targeted therapy.',
             'recommended_organ_3d': 'lungs'
         }
 
@@ -763,65 +1111,66 @@ def analyze_xray(
             'recommended_organ_3d': 'bones',
         }
 
-    # Check for Osteoarthritis / Joint Wear
+    # Check for Osteoarthritis / Joint Wear (no invented joint names or Grade numbers)
     if _has_positive_finding(txt, ['osteoarthritis', 'joint space narrowing', 'osteophyte', 'subchondral', 'sclerosis']):
+        imp = _extract_impression_line(text) or 'Written report mentions degenerative joint / osteoarthritis changes.'
+        oa_region = resolved_region if resolved_region in bone_part_labels else 'general'
+        oa_display = bone_part_labels.get(oa_region, 'Joint / Articular Bones')
         return {
             'modality': 'xray',
             'modality_display': 'Joint X-Ray (Degenerative Evaluation)',
-            'condition_name': 'Osteoarthritis (Degenerative Joint Disease)',
+            'condition_name': 'Reported Osteoarthritis / Degenerative Joint Changes',
             'affected_organ': 'bones',
-            'organ_display': 'Knee / Hip Articular Bones',
+            'organ_display': oa_display,
+            'bone_part': oa_region if oa_region != 'general' else None,
+            'anatomical_region': oa_region,
             'severity': 'Moderate',
             'urgency': 'Elective specialist consultation for pain management & physical therapy',
-            'primary_finding': 'Narrowing of the medial joint compartment with marginal osteophytosis and subchondral sclerosis.',
+            'primary_finding': imp,
             'simple_explanation': {
-                'en': 'The protective cartilage in your joint is wearing down, causing the bones to rub closer together. This leads to stiffness and pain during movement.',
-                'hi': 'जोड़ों की कार्टिलेज (कुशन) घिसने से हड्डियों के बीच की दूरी कम हो गई है। इसे ऑस्टियोआर्थराइटिस कहते हैं, जिससे जोड़ों में दर्द होता है।',
-                'mr': 'सांध्यामधील मऊ गादी (कार्टिलेज) झिजल्याने हाडांमधील अंतर कमी झाले आहे, यामुळे सांधेदुखी आणि चालताना त्रास संभवतो.'
+                'en': f'The report describes degenerative wear-and-tear (osteoarthritis) findings: {imp}. Discuss treatment and joint care with an orthopedist.',
+                'hi': f'रिपोर्ट में जोड़ों के घिसने (ऑस्टियोआर्थराइटिस) का उल्लेख है ({imp})। ऑर्थोपेडिक डॉक्टर से सलाह लें।',
+                'mr': f'अहवालात सांध्यांच्या झिजेचा (ऑस्टिओआर्थरायटिस) उल्लेख आहे ({imp}). अस्थिरोग तज्ज्ञांचा सल्ला घ्या.'
             },
             'pathological_details': [
-                {'region': 'Medial Joint Space', 'finding': 'Significant narrowing (Grade 2-3 change)', 'status': 'Abnormal'},
-                {'region': 'Joint Margins', 'finding': 'Small marginal osteophytes present', 'status': 'Abnormal'},
-                {'region': 'Subchondral Bone', 'finding': 'Mild subchondral sclerosis without cyst formation', 'status': 'Mild'},
-                {'region': 'Soft Tissues', 'finding': 'No acute periarticular calcification', 'status': 'Normal'}
+                {'region': oa_display, 'finding': imp, 'status': 'Abnormal'},
             ],
             'specialist_recommended': 'Orthopedic Specialist',
             'specialist_qualification': 'MBBS + MS (Orthopaedics) or DNB',
-            'specialist_reason': 'Evaluation for joint preservation, targeted physiotherapy, lubricating injections, or joint management protocols.',
+            'specialist_reason': 'Evaluation for joint preservation, physiotherapy, and symptom management.',
             'recommended_organ_3d': 'bones'
         }
 
-    # Check for Cardiomegaly
+    # Check for Cardiomegaly (no invented CTR 0.56 or unverified lung status)
     if _has_positive_finding(txt, ['cardiomegaly', 'enlarged heart', 'cardiac silhouette', 'pericardial']):
+        imp = _extract_impression_line(text) or 'Written report mentions cardiac silhouette enlargement / cardiomegaly.'
         return {
             'modality': 'xray',
             'modality_display': 'Chest X-Ray (CXR)',
-            'condition_name': 'Cardiomegaly (Enlarged Cardiac Silhouette)',
+            'condition_name': 'Reported Cardiomegaly (Enlarged Cardiac Silhouette)',
             'affected_organ': 'heart',
             'organ_display': 'Heart & Cardiovascular Chambers',
+            'anatomical_region': 'chest',
             'severity': 'Moderate',
             'urgency': 'Cardiology evaluation and echocardiogram advised',
-            'primary_finding': 'Transverse cardiac diameter enlarged relative to thoracic cage; CTR > 0.55.',
+            'primary_finding': imp,
             'simple_explanation': {
-                'en': 'The outline of your heart on the chest X-ray appears larger than normal. This can happen when the heart is working harder due to high blood pressure or valve issues.',
-                'hi': 'छाती के एक्स-रे में दिल का आकार सामान्य से बड़ा दिख रहा है, जो उच्च रक्तचाप या हृदय पर अतिरिक्त दबाव का संकेत हो सकता है।',
-                'mr': 'एक्स-रे मध्ये हृदयाचा आकार प्रमाणापेक्षा मोठा दिसत आहे. उच्च रक्तदाब किंवा हृदयावरील ताणामुळे असे होऊ शकते.'
+                'en': f'The report indicates an enlarged cardiac outline: {imp}. A cardiologist can evaluate heart chambers using an echocardiogram.',
+                'hi': f'रिपोर्ट में दिल के आकार में वृद्धि (कार्डियोमेगाली) का उल्लेख है ({imp})। कार्डियोलॉजिस्ट से परामर्श लें।',
+                'mr': f'अहवालात हृदयाचा आकार वाढल्याचा (कार्डिओमेगाली) उल्लेख आहे ({imp}). हृदयरोग तज्ज्ञांचा सल्ला घ्या.'
             },
             'pathological_details': [
-                {'region': 'Cardiothoracic Ratio', 'finding': '0.56 (Upper reference limit 0.50)', 'status': 'Abnormal'},
-                {'region': 'Pulmonary Vasculature', 'finding': 'Mild cephalization of pulmonary veins', 'status': 'Mild'},
-                {'region': 'Lung Fields', 'finding': 'Clear without acute consolidation', 'status': 'Normal'}
+                {'region': 'Stated Cardiac Finding', 'finding': imp, 'status': 'Abnormal'},
             ],
             'specialist_recommended': 'Cardiologist',
             'specialist_qualification': 'MBBS + MD + DM (Cardiology) or DNB (Cardiology)',
-            'specialist_reason': 'Requires a 2D-Echocardiogram and ECG to assess heart chamber dimensions, pumping ejection fraction, and valve competence.',
+            'specialist_reason': 'Requires echocardiogram and clinical cardiology correlation.',
             'recommended_organ_3d': 'heart'
         }
 
-    # Dynamic fallback for pleural effusion, pneumothorax, tuberculosis, spondylosis, or any other finding
+    # Dynamic fallback for pleural effusion, pneumothorax, tuberculosis, spondylosis, or any other stated text finding
     dynamic_res = _analyze_unmatched_clinical_text('xray', text, filename)
     if dynamic_res:
-        # When anatomy could not be identified at all for an X-ray upload, return explicit unclear-region guidance
         if resolved_region in ('general', 'uncertain') and not text.strip():
             unclear_msg = 'Unable to confidently identify the anatomical region. Please upload a clearer image or request radiologist review.'
             return {
@@ -830,7 +1179,7 @@ def analyze_xray(
                 'condition_name': unclear_msg,
                 'affected_organ': 'general',
                 'organ_display': 'Unclear Anatomical Region (Radiologist Review Needed)',
-                'bone_part': 'general',
+                'bone_part': None,
                 'anatomical_region': 'uncertain',
                 'severity': 'Verification Needed',
                 'urgency': 'Qualified radiologist review recommended; upload a clearer full-frame radiograph.',
@@ -844,13 +1193,6 @@ def analyze_xray(
                     'anatomical_region': 'uncertain',
                     'image_quality': vis_quality.get('quality', 'poor'),
                     'quality_notes': vis_quality.get('issues', []),
-                    'bone_alignment': 'Unable to evaluate reliably due to unclear image/landmarks',
-                    'cortical_continuity': 'Indeterminate — requires radiologist evaluation',
-                    'possible_fracture_lines': 'Not confirmed — automated model cannot evaluate safely',
-                    'displacement': 'Indeterminate',
-                    'angulation': 'Indeterminate',
-                    'joint_involvement': 'Indeterminate',
-                    'visible_abnormalities': 'None confirmed by automated analysis',
                     'imaging_model_configured': model_configured,
                 },
                 'pathological_details': [
@@ -863,451 +1205,544 @@ def analyze_xray(
             }
         return dynamic_res
 
-    # Normal / Baseline X-Ray
+    # Explicitly stated Normal chest/study report text ONLY — never invent normal on empty/unrecognized X-rays!
+    explicit_normal_chest = bool(
+        re.search(r'\b(lung\s+fields?\s+clear|clear\s+lung\s+fields?|no\s+acute\s+cardiopulmonary|normal\s+(?:chest\s+)?(?:x-?ray|radiograph|study)|unremarkable\s+(?:chest|study))\b', txt)
+    )
+    if explicit_normal_chest:
+        imp = _extract_impression_line(text) or 'Written report states clear lung fields without acute abnormality.'
+        return {
+            'modality': 'xray',
+            'modality_display': 'Chest Radiograph (CXR)',
+            'condition_name': 'Normal Radiological Study (Per Report Text)',
+            'affected_organ': 'lungs',
+            'organ_display': 'Lungs & Thoracic Cavity',
+            'anatomical_region': 'chest',
+            'severity': 'Normal',
+            'urgency': 'Routine preventive health maintenance',
+            'primary_finding': imp,
+            'simple_explanation': {
+                'en': f'The written report states normal findings: {imp}.',
+                'hi': 'लिखित एक्स-रे रिपोर्ट सामान्य बताई गई है। यदि लक्षण बने रहें तो डॉक्टर से मिलें।',
+                'mr': 'लिखित एक्स-रे अहवाल सामान्य असल्याचे नमूद आहे. लक्षणे कायम राहिल्यास डॉक्टरांचा सल्ला घ्या.'
+            },
+            'pathological_details': [
+                {'region': 'Stated Report Summary', 'finding': imp, 'status': 'Normal'},
+            ],
+            'specialist_recommended': 'General Physician',
+            'specialist_qualification': 'MBBS or MD (General Medicine)',
+            'specialist_reason': 'Routine preventive correlation only if symptoms persist.',
+            'recommended_organ_3d': 'lungs'
+        }
+
     return {
         'modality': 'xray',
-        'modality_display': 'Chest Radiograph (CXR)',
-        'condition_name': 'Normal Radiological Study',
-        'affected_organ': 'lungs',
-        'organ_display': 'Lungs & Thoracic Cavity',
-        'severity': 'Normal',
-        'urgency': 'Routine preventive health maintenance',
-        'primary_finding': 'Bilateral lung fields clear with crisp costophrenic angles. Cardiothoracic silhouette within normal limits.',
+        'modality_display': 'Radiograph / X-Ray (Verification Needed)',
+        'condition_name': 'Unable to confidently identify the anatomical region. Please upload a clearer image or request radiologist review.',
+        'affected_organ': 'general',
+        'organ_display': 'Radiologist Review Needed',
+        'bone_part': None,
+        'anatomical_region': 'uncertain',
+        'severity': 'Verification Needed',
+        'urgency': 'Qualified radiologist review required — no confirmed diagnosis can be generated from incomplete input.',
+        'primary_finding': 'No verified image interpretation or explicit written impression was available.',
         'simple_explanation': {
-            'en': 'Your chest X-ray looks clear and healthy. No signs of infection, fluid, fractures, or heart enlargement were detected.',
-            'hi': 'आपका छाती का एक्स-रे पूरी तरह सामान्य और साफ है। किसी संक्रमण या बीमारी का कोई संकेत नहीं मिला।',
-            'mr': 'तुमचा छातीचा एक्स-रे पूर्णपणे सामान्य व निरोगी आहे. फुफ्फुसांमध्ये कसलाही संसर्ग किंवा दोष आढळलेला नाही.'
+            'en': 'Unable to confidently identify findings from the provided X-ray input without a clear medical image model read or complete written report. Please consult a radiologist.',
+            'hi': 'प्रदान की गई जानकारी से स्पष्ट निष्कर्ष नहीं निकाला जा सका। कृपया स्पष्ट छवि या लिखित रिपोर्ट अपलोड करें या रेडियोलॉजिस्ट से मिलें।',
+            'mr': 'दिलेल्या माहितीवरून निश्चित निष्कर्ष काढता आला नाही. कृपया स्पष्ट फोटो किंवा लिखित अहवाल अपलोड करा.'
         },
         'pathological_details': [
-            {'region': 'Bilateral Lungs', 'finding': 'Parenchyma fully aerated without consolidation', 'status': 'Normal'},
-            {'region': 'Heart Silhouette', 'finding': 'CTR within normal limits (< 0.50)', 'status': 'Normal'},
-            {'region': 'Pleura & Diaphragm', 'finding': 'Sharp costophrenic angles', 'status': 'Normal'},
-            {'region': 'Thoracic Cage', 'finding': 'Intact osseous structures', 'status': 'Normal'}
+            {'region': 'Radiology Safety Gate', 'finding': 'No confirmed finding extracted; radiologist review required.', 'status': 'Verification Needed'}
         ],
-        'specialist_recommended': 'General Physician',
-        'specialist_qualification': 'MBBS or MD (General Medicine)',
-        'specialist_reason': 'Routine annual check-up and overall preventive lifestyle maintenance.',
-        'recommended_organ_3d': 'lungs'
+        'specialist_recommended': 'Radiologist / Qualified Physician',
+        'specialist_qualification': 'MBBS + MD (Radiodiagnosis)',
+        'specialist_reason': 'Direct clinician/radiologist review required.',
+        'recommended_organ_3d': None,
     }
 
 
 def analyze_mri(text: str, filename: str = "") -> Dict[str, Any]:
-    """Analyzes Brain, Spine, and Musculoskeletal MRI scans."""
+    """Analyzes Brain, Spine, and Musculoskeletal MRI report text without inventing unseen measurements."""
     txt = f"{_normalize_medical_tokens(text)} {_normalize_medical_tokens(filename)} {text.lower()}"
+    imp = _extract_impression_line(text)
 
-    # Check for Acute Stroke / Infarction (Critical)
     if _has_positive_finding(txt, ['infarct', 'ischemi', 'dwi', 'restricted diffusion', 'stroke', 'middle cerebral', 'mca']):
+        finding_line = imp or 'Report mentions possible acute cerebral ischemic / infarct findings.'
         return {
             'modality': 'mri',
             'modality_display': 'Brain Magnetic Resonance Imaging (MRI)',
-            'condition_name': 'Acute Cerebral Ischemic Infarct (Stroke)',
+            'condition_name': 'Reported Cerebral Ischemic / Infarct Findings',
             'affected_organ': 'brain',
             'organ_display': 'Brain (Cerebral Cortex)',
+            'anatomical_region': 'brain',
             'severity': 'Critical',
             'urgency': 'EMERGENCY: Immediate hospital admission to nearest Stroke / ICU Center required!',
-            'primary_finding': 'Restricted diffusion with hyperintensity on DWI and corresponding ADC hypointensity indicating acute ischemic infarction.',
+            'primary_finding': finding_line,
             'simple_explanation': {
-                'en': 'The MRI reveals that a blood vessel in the brain has a blockage, reducing oxygen flow to that area. This is a medical emergency requiring rapid hospital treatment.',
-                'hi': 'एमआरआई में मस्तिष्क के एक हिस्से में रक्त प्रवाह रुकने (स्ट्रोक) का संकेत है। यह एक गंभीर आपातकाल है, तुरंत नजदीकी अस्पताल पहुंचें!',
-                'mr': 'मेंदूच्या एमआरआय स्कॅनमध्ये रक्ताभिसरण थांबल्यामुळे स्ट्रोक (पक्षाघात) झाल्याचे स्पष्ट होत आहे. ताबडतोब अतिदक्षता विभागात (ICU) दाखल व्हा!'
+                'en': f'The MRI report references possible reduced blood flow / acute stroke findings: {finding_line}. Seek emergency hospital evaluation immediately.',
+                'hi': f'एमआरआई रिपोर्ट में संभावित स्ट्रोक या रक्त प्रवाह रुकने का उल्लेख है ({finding_line})। तुरंत नजदीकी आपातकालीन अस्पताल पहुंचें!',
+                'mr': f'एमआरआय अहवालात मेंदूतील रक्ताभिसरण किंवा स्ट्रोकचा उल्लेख आहे ({finding_line}). तात्काळ आणीबाणी रुग्णालयात दाखल व्हा!'
             },
             'pathological_details': [
-                {'region': 'Cerebral Cortex', 'finding': 'Acute diffusion restriction with cytotoxic edema', 'status': 'Critical'},
-                {'region': 'Mass Effect', 'finding': 'Mild sulcal effacement, no midline shift', 'status': 'Abnormal'},
-                {'region': 'Vessels (MRA)', 'finding': 'Reduced flow signal in corresponding arterial branch', 'status': 'Abnormal'}
+                {'region': 'Stated Brain MRI Finding', 'finding': finding_line, 'status': 'Critical'},
             ],
             'specialist_recommended': 'Neurologist / Neurosurgeon',
             'specialist_qualification': 'MBBS + MD + DM (Neurology) or MCh (Neurosurgery)',
-            'specialist_reason': 'Immediate emergency antiplatelet/thrombolytic evaluation, neuroprotection, and vital monitoring to prevent tissue death.',
+            'specialist_reason': 'Immediate emergency stroke triage and neuroimaging review required.',
             'recommended_organ_3d': 'brain'
         }
 
-    # Check for Lumbar Disc Herniation / Spine Compression
     if _has_positive_finding(txt, ['disc herniation', 'disc bulge', 'protrusion', 'extrusion', 'thecal sac', 'nerve root', 'l4-l5', 'l5-s1', 'sciatica']):
+        finding_line = imp or 'Report describes intervertebral disc bulge / herniation or nerve root impression.'
         return {
             'modality': 'mri',
-            'modality_display': 'Lumbosacral Spine MRI',
-            'condition_name': 'Lumbar Intervertebral Disc Herniation (Slip Disc)',
+            'modality_display': 'Spine MRI',
+            'condition_name': 'Reported Intervertebral Disc Bulge / Herniation',
             'affected_organ': 'bones',
-            'organ_display': 'Spinal Column (L4-L5 / L5-S1)',
+            'organ_display': 'Spinal Column (Vertebrae)',
             'bone_part': 'spine',
+            'anatomical_region': 'spine',
             'severity': 'Moderate',
             'urgency': 'Consult spine specialist / orthopedist for targeted therapy',
-            'primary_finding': 'Posterocentral/paracentral disc extrusion causing indentation on the thecal sac and exiting nerve root.',
+            'primary_finding': finding_line,
             'simple_explanation': {
-                'en': 'A spinal cushioning disc has slipped or bulged backward, pressing against a nerve. This commonly causes lower back pain, numbness, or tingling traveling down the leg (sciatica).',
-                'hi': 'रीढ़ की हड्डी का एक डिस्क अपनी जगह से खिसककर नस को दबा रहा है, जिससे कमर दर्द और पैरों में सुन्नपन या झनझनाहट हो सकती है।',
-                'mr': 'पाठीच्या कण्यातील गादी (डिस्क) सरकल्याने मज्जातंतूवर दाब येत आहे (स्लिप डिस्क), यामुळे कंबरदुखी व पायांना मुंग्या येणे शक्य आहे.'
+                'en': f'The spine MRI report mentions disc herniation/bulge findings: {finding_line}.',
+                'hi': f'रीढ़ की एमआरआई रिपोर्ट में डिस्क खिसकने/दबाव का उल्लेख है ({finding_line})।',
+                'mr': f'पाठीच्या एमआरआय अहवालात डिस्क सरकल्याचा (स्लिप डिस्क) उल्लेख आहे ({finding_line}).'
             },
             'pathological_details': [
-                {'region': 'L4-L5 Intervertebral Level', 'finding': 'Broad-based posterior disc protrusion indenting anterior thecal sac', 'status': 'Abnormal'},
-                {'region': 'Neural Foramina', 'finding': 'Bilateral moderate exiting nerve root abutment', 'status': 'Abnormal'},
-                {'region': 'Spinal Canal', 'finding': 'Anteroposterior canal diameter mildly narrowed (10.5 mm)', 'status': 'Mild'},
-                {'region': 'Vertebral Bodies', 'finding': 'Normal bone marrow signal without compression fracture', 'status': 'Normal'}
+                {'region': 'Stated Spine MRI Finding', 'finding': finding_line, 'status': 'Abnormal'},
             ],
             'specialist_recommended': 'Orthopedic Spine Surgeon or Neurosurgeon',
             'specialist_qualification': 'MBBS + MS (Ortho) / MCh (Neuro) with Spine Specialization',
-            'specialist_reason': 'Comprehensive neurological deficit evaluation, guided physiotherapy, selective nerve root blocks, or microdiscectomy.',
+            'specialist_reason': 'Neurological examination and spine specialist film review recommended.',
             'recommended_organ_3d': 'bones'
         }
 
-    # Check for Knee Ligament / Meniscus Tear
     if _has_positive_finding(txt, ['acl', 'meniscus', 'cruciate ligament', 'knee joint']):
+        finding_line = imp or 'Report mentions anterior cruciate ligament (ACL) or meniscal injury.'
         return {
             'modality': 'mri',
             'modality_display': 'Musculoskeletal Knee MRI',
-            'condition_name': 'Anterior Cruciate Ligament (ACL) / Meniscal Tear',
+            'condition_name': 'Reported ACL / Meniscal Knee Finding',
             'affected_organ': 'bones',
             'organ_display': 'Knee Articulation & Ligaments',
             'bone_part': 'knee',
+            'anatomical_region': 'knee',
             'severity': 'Moderate',
             'urgency': 'Orthopedic sports medicine consultation advised',
-            'primary_finding': 'Hyperintense signal disruption along the fibers of the anterior cruciate ligament with joint effusion.',
+            'primary_finding': finding_line,
             'simple_explanation': {
-                'en': 'The MRI reveals a tear in the main stabilizing ligament or cartilage cushion in your knee, causing instability, swelling, and difficulty bending the knee.',
-                'hi': 'घुटने के मुख्य लिगामेंट (एसीएल) या कुशन में चोट या आंसू (टियर) दिखा है, जिससे घुटना मुड़ने में दर्द और अस्थिरता होती है।',
-                'mr': 'गुडघ्यातील मुख्य सांधा बांधून ठेवणारा स्नायू (ACL लिगामेंट) किंवा गादी फाटली आहे; गुडघ्यावर सूज आणि चालताना त्रास होऊ शकतो.'
+                'en': f'The knee MRI report mentions ligament or meniscus findings: {finding_line}.',
+                'hi': f'घुटने की एमआरआई रिपोर्ट में लिगामेंट या मेनिस्कस चोट का उल्लेख है ({finding_line})।',
+                'mr': f'गुडघ्याच्या एमआरआय अहवालात लिगामेंट किंवा मेनिस्कसचा उल्लेख आहे ({finding_line}).'
             },
             'pathological_details': [
-                {'region': 'Anterior Cruciate Ligament', 'finding': 'High-signal discontinuity indicating high-grade partial/complete tear', 'status': 'Abnormal'},
-                {'region': 'Medial Meniscus', 'finding': 'Grade II intrameniscal signal alteration', 'status': 'Mild'},
-                {'region': 'Joint Effusion', 'finding': 'Moderate suprapatellar joint fluid accumulation', 'status': 'Abnormal'}
+                {'region': 'Stated Knee MRI Finding', 'finding': finding_line, 'status': 'Abnormal'},
             ],
             'specialist_recommended': 'Orthopedic Surgeon (Sports Medicine / Arthroscopy)',
             'specialist_qualification': 'MBBS + MS (Orthopaedics) / DNB Ortho',
-            'specialist_reason': 'Clinical knee stability testing (Lachman test), arthroscopic ligament reconstruction assessment, and rehabilitation.',
+            'specialist_reason': 'Clinical knee stability examination and orthopedic MRI film review.',
             'recommended_organ_3d': 'bones'
         }
 
-    # Adaptive clinical fallback for tumor, hemorrhage, cervical spondylosis, rotator cuff tear, or no-text film
     dynamic_res = _analyze_unmatched_clinical_text('mri', text, filename)
     if dynamic_res:
         return dynamic_res
 
-    # Normal Brain MRI
+    explicit_normal = bool(
+        re.search(r'\b(normal\s+(?:brain\s+|spine\s+|knee\s+)?mri|no\s+(?:acute\s+)?(?:intracranial|significant)\s+abnormality|unremarkable\s+(?:brain|mri|study)|within\s+normal\s+limits)\b', txt)
+    )
+    if explicit_normal:
+        finding_line = imp or 'Written MRI report states normal / unremarkable findings.'
+        return {
+            'modality': 'mri',
+            'modality_display': 'Magnetic Resonance Imaging (MRI)',
+            'condition_name': 'Normal MRI Study (Per Report Text)',
+            'affected_organ': 'brain' if 'brain' in txt else 'general',
+            'organ_display': 'MRI Evaluation (Per Report)',
+            'severity': 'Normal',
+            'urgency': 'Routine clinical correlation',
+            'primary_finding': finding_line,
+            'simple_explanation': {
+                'en': f'The written MRI report indicates no acute abnormality: {finding_line}.',
+                'hi': 'लिखित एमआरआई रिपोर्ट सामान्य बताई गई है। यदि लक्षण बने रहें तो डॉक्टर से मिलें।',
+                'mr': 'लिखित एमआरआय अहवाल सामान्य असल्याचे नमूद आहे.'
+            },
+            'pathological_details': [{'region': 'Stated MRI Summary', 'finding': finding_line, 'status': 'Normal'}],
+            'specialist_recommended': 'General Physician / Neurologist',
+            'specialist_qualification': 'MBBS or MD (General Medicine)',
+            'specialist_reason': 'Routine clinical correlation only.',
+            'recommended_organ_3d': 'brain' if 'brain' in txt else None,
+        }
+
     return {
         'modality': 'mri',
-        'modality_display': 'Brain Magnetic Resonance Imaging',
-        'condition_name': 'Normal Brain MRI Scan',
-        'affected_organ': 'brain',
-        'organ_display': 'Brain & Cranial Cavity',
-        'severity': 'Normal',
-        'urgency': 'Routine clinical correlation',
-        'primary_finding': 'Normal grey-white matter differentiation. Ventricles and basal cisterns symmetrical and normal in size.',
+        'modality_display': 'MRI Study (Verification Needed)',
+        'condition_name': 'MRI Report / Image Requires Radiologist Verification',
+        'affected_organ': 'general',
+        'organ_display': 'Radiologist Review Needed',
+        'anatomical_region': 'uncertain',
+        'severity': 'Verification Needed',
+        'urgency': 'Upload a clearer MRI image (with Gemini Vision configured) or complete MRI report text.',
+        'primary_finding': 'No confirmed findings could be verified from the MRI input.',
         'simple_explanation': {
-            'en': 'The MRI of your brain shows healthy, normal brain tissue. No stroke, hemorrhage, abnormal fluid, or structural lesions were detected.',
-            'hi': 'आपका मस्तिष्क एमआरआई बिल्कुल सामान्य और स्वस्थ है। कोई गांठ, रक्तस्राव या स्ट्रोक का संकेत नहीं है।',
-            'mr': 'मेंदूचा एमआरआय स्कॅन पूर्णपणे सामान्य आहे. कसलाही रक्तस्राव, गाठ किंवा सूज आढळलेली नाही.'
+            'en': 'No clear MRI findings could be verified automatically. Please consult a radiologist.',
+            'hi': 'एमआरआई रिपोर्ट/इमेज से स्पष्ट निष्कर्ष प्राप्त नहीं हो सका। कृपया रेडियोलॉजिस्ट से जांच कराएं।',
+            'mr': 'एमआरआय अहवालातून स्पष्ट निष्कर्ष काढता आला नाही. कृपया रेडिओलॉजिस्टचा सल्ला घ्या.'
         },
-        'pathological_details': [
-            {'region': 'Cerebral Hemispheres', 'finding': 'Normal signal intensity, no focal lesions', 'status': 'Normal'},
-            {'region': 'Ventricular System', 'finding': 'Midline, symmetrical, normal calibre', 'status': 'Normal'},
-            {'region': 'Posterior Fossa', 'finding': 'Brainstem and cerebellum normal', 'status': 'Normal'}
-        ],
-        'specialist_recommended': 'General Physician / Neurologist',
-        'specialist_qualification': 'MBBS or MD (General Medicine)',
-        'specialist_reason': 'Periodic preventive consultation and lifestyle guidance.',
-        'recommended_organ_3d': 'brain'
+        'pathological_details': [{'region': 'MRI Verification Gate', 'finding': 'Direct radiologist review required.', 'status': 'Verification Needed'}],
+        'specialist_recommended': 'Radiologist / Specialist',
+        'specialist_qualification': 'MBBS + MD (Radiodiagnosis)',
+        'specialist_reason': 'Direct radiologist interpretation required.',
+        'recommended_organ_3d': None,
     }
 
 
 def analyze_ct(text: str, filename: str = "") -> Dict[str, Any]:
-    """Analyzes Computed Tomography (CT) scans."""
+    """Analyzes Computed Tomography (CT) report text without inventing unseen HU or millimeter measurements."""
     txt = f"{_normalize_medical_tokens(text)} {_normalize_medical_tokens(filename)} {text.lower()}"
+    imp = _extract_impression_line(text)
 
-    # Acute Appendicitis
     if _has_positive_finding(txt, ['appendicitis', 'appendix', 'appendicolith', 'iliac fossa', 'fat stranding']):
+        finding_line = imp or 'Report mentions acute appendicitis / periappendiceal inflammatory changes.'
         return {
             'modality': 'ct_scan',
-            'modality_display': 'Contrast-Enhanced Abdominal CT (CECT)',
-            'condition_name': 'Acute Suppurative Appendicitis',
+            'modality_display': 'Abdominal CT Scan',
+            'condition_name': 'Reported Acute Appendicitis Findings',
             'affected_organ': 'intestines',
             'organ_display': 'Appendix & Cecal Intestinal Region',
+            'anatomical_region': 'intestines',
             'severity': 'Severe',
-            'urgency': 'URGENT: General surgical evaluation within hours to prevent rupture',
-            'primary_finding': 'Dilated, non-compressible appendix (> 8 mm outer diameter) with marked peri-cecal fat stranding and wall hyperenhancement.',
+            'urgency': 'URGENT: General surgical evaluation within hours',
+            'primary_finding': finding_line,
             'simple_explanation': {
-                'en': 'Your appendix is inflamed, swollen, and infected. This causes severe lower right abdominal pain, vomiting, and fever. Urgent surgery is usually required to prevent bursting.',
-                'hi': 'अपेंडिक्स में गंभीर सूजन और संक्रमण (अपेंडिसाइटिस) है। इससे पेट के निचले दाएं हिस्से में तेज दर्द होता है। तुरंत सर्जन से मिलें।',
-                'mr': 'अपेंडिक्सला तीव्र सूज व संसर्ग झाला आहे. यामुळे पोटाच्या उजव्या बाजूला तीव्र वेदना होतात; तातडीने शस्त्रक्रियेची गरज भासू शकते.'
+                'en': f'The CT report describes possible appendicitis: {finding_line}. Urgent surgical evaluation is needed.',
+                'hi': f'सीटी रिपोर्ट में अपेंडिसाइटिस का उल्लेख है ({finding_line})। तुरंत सर्जन से मिलें।',
+                'mr': f'सीटी अहवालात अपेंडिसाइटिसचा उल्लेख आहे ({finding_line}). तात्काळ सर्जनचा सल्ला घ्या.'
             },
-            'pathological_details': [
-                {'region': 'Vermiform Appendix', 'finding': 'Diameter 9.8 mm, mucosal hyperenhancement', 'status': 'Abnormal'},
-                {'region': 'Periappendiceal Tissue', 'finding': 'Prominent mesenteric fat stranding and localized fluid', 'status': 'Abnormal'},
-                {'region': 'Bowel Perforation', 'finding': 'No extraluminal air or abscess pocket seen', 'status': 'Normal'}
-            ],
+            'pathological_details': [{'region': 'Stated Abdominal CT Finding', 'finding': finding_line, 'status': 'Abnormal'}],
             'specialist_recommended': 'General & Laparoscopic Surgeon',
             'specialist_qualification': 'MBBS + MS (General Surgery) or DNB Surgery',
-            'specialist_reason': 'Urgent laparoscopic appendectomy consultation to avert free perforation and peritonitis.',
+            'specialist_reason': 'Urgent surgical assessment required.',
             'recommended_organ_3d': 'intestines'
         }
 
-    # Renal / Ureteric Calculus (Kidney Stones)
     if _has_positive_finding(txt, ['calculus', 'stone', 'nephrolithiasis', 'ureter', 'hydronephrosis', 'caliectasis']):
+        finding_line = imp or 'Report describes renal or ureteric calculus / hydronephrosis.'
         return {
             'modality': 'ct_scan',
-            'modality_display': 'Non-Contrast CT Kidney-Ureter-Bladder (NCCT KUB)',
-            'condition_name': 'Obstructive Ureteric / Renal Calculus (Kidney Stone)',
+            'modality_display': 'CT Kidney-Ureter-Bladder (CT KUB)',
+            'condition_name': 'Reported Urinary Tract Calculus / Stone Findings',
             'affected_organ': 'kidneys',
             'organ_display': 'Kidneys & Ureteric Urinary System',
+            'anatomical_region': 'kidneys',
             'severity': 'Moderate',
-            'urgency': 'Consult Urologist for stone localization & pain relief',
-            'primary_finding': 'Radio-dense hyperdense calculus visualized in proximal/mid ureter causing upstream pelvicalyceal dilatation.',
+            'urgency': 'Consult Urologist for stone evaluation & pain relief',
+            'primary_finding': finding_line,
             'simple_explanation': {
-                'en': 'A kidney stone has formed and is blocking the tube connecting your kidney to your bladder, causing sharp flank/back pain and urine blockage.',
-                'hi': 'गुर्दे (किडनी) में पथरी बनी है जो मूत्र नली में रुकावट पैदा कर रही है, जिससे कमर और पेट में असहनीय दर्द हो सकता है।',
-                'mr': 'मूत्रपिंडात (किडनी) खडा (स्टोन) तयार झाला असून तो मूत्रमार्गात अडथळा आणत आहे, यामुळे तीव्र पोटदुखी व कंबरदुखी संभवते.'
+                'en': f'The CT report mentions kidney/ureteric stone findings: {finding_line}.',
+                'hi': f'सीटी रिपोर्ट में गुर्दे/मूत्र नली की पथरी का उल्लेख है ({finding_line})।',
+                'mr': f'सीटी अहवालात मुतखड्याचा (किडनी स्टोन) उल्लेख आहे ({finding_line}).'
             },
-            'pathological_details': [
-                {'region': 'Right/Left Ureter', 'finding': 'Hyperdense focus measuring ~6.5 mm (approx 850 HU)', 'status': 'Abnormal'},
-                {'region': 'Renal Pelvis', 'finding': 'Moderate hydronephrosis with caliceal blunting', 'status': 'Abnormal'},
-                {'region': 'Contralateral Kidney', 'finding': 'Normal cortical thickness, no calculi', 'status': 'Normal'}
-            ],
+            'pathological_details': [{'region': 'Stated CT KUB Finding', 'finding': finding_line, 'status': 'Abnormal'}],
             'specialist_recommended': 'Urologist / Nephrologist',
             'specialist_qualification': 'MBBS + MS + MCh (Urology) or DNB Urology',
-            'specialist_reason': 'Evaluation for medical expulsive therapy, shockwave lithotripsy (ESWL), or ureteroscopic laser extraction.',
+            'specialist_reason': 'Review stone burden and drainage status clinically.',
             'recommended_organ_3d': 'kidneys'
         }
 
-    # Adaptive clinical fallback for brain bleed, PE, pancreatitis, cholecystitis, lung mass, or no-text film
     dynamic_res = _analyze_unmatched_clinical_text('ct_scan', text, filename)
     if dynamic_res:
         return dynamic_res
 
-    # Default CT
+    explicit_normal = bool(
+        re.search(r'\b(normal\s+(?:ct|computed\s+tomography|study)|no\s+(?:acute\s+)?(?:significant\s+)?abnormality|unremarkable\s+(?:ct|study)|within\s+normal\s+limits)\b', txt)
+    )
+    if explicit_normal:
+        finding_line = imp or 'Written CT report states unremarkable / normal findings.'
+        return {
+            'modality': 'ct_scan',
+            'modality_display': 'Computed Tomography (CT)',
+            'condition_name': 'Normal CT Study (Per Report Text)',
+            'affected_organ': 'general',
+            'organ_display': 'CT Evaluation (Per Report)',
+            'severity': 'Normal',
+            'urgency': 'Routine clinical correlation',
+            'primary_finding': finding_line,
+            'simple_explanation': {
+                'en': f'The written CT report states normal findings: {finding_line}.',
+                'hi': 'लिखित सीटी स्कैन रिपोर्ट सामान्य बताई गई है।',
+                'mr': 'लिखित सीटी स्कॅन अहवाल सामान्य असल्याचे नमूद आहे.'
+            },
+            'pathological_details': [{'region': 'Stated CT Summary', 'finding': finding_line, 'status': 'Normal'}],
+            'specialist_recommended': 'General Physician',
+            'specialist_qualification': 'MBBS or MD (General Medicine)',
+            'specialist_reason': 'Routine clinical correlation only.',
+            'recommended_organ_3d': None,
+        }
+
     return {
         'modality': 'ct_scan',
-        'modality_display': 'Computed Tomography (CT)',
-        'condition_name': 'Normal Diagnostic CT Evaluation',
-        'affected_organ': 'stomach',
-        'organ_display': 'Abdominal & Visceral Organs',
-        'severity': 'Normal',
-        'urgency': 'Routine clinical correlation',
-        'primary_finding': 'Solid organs (liver, spleen, pancreas, kidneys) demonstrate normal CT density and enhancement without focal masses.',
+        'modality_display': 'Computed Tomography (Verification Needed)',
+        'condition_name': 'CT Scan Requires Radiologist Verification',
+        'affected_organ': 'general',
+        'organ_display': 'Radiologist Review Needed',
+        'anatomical_region': 'uncertain',
+        'severity': 'Verification Needed',
+        'urgency': 'Direct radiologist review required.',
+        'primary_finding': 'No verified CT findings could be extracted automatically.',
         'simple_explanation': {
-            'en': 'The CT scan shows your internal organs are positioned normally with no abnormal growths, stones, or inflammation.',
-            'hi': 'सीटी स्कैन में सभी आंतरिक अंग पूरी तरह सामान्य, स्वस्थ और सुरक्षित पाए गए हैं।',
-            'mr': 'सीटी स्कॅनमध्ये शरीराचे सर्व अंतर्गत अवयव पूर्णपणे निरोगी आणि सामान्य असल्याचे आढळले आहे.'
+            'en': 'Unable to verify specific findings from the CT input without a configured Vision read or complete report text.',
+            'hi': 'सीटी रिपोर्ट से स्पष्ट निष्कर्ष प्राप्त नहीं हो सका। कृपया रेडियोलॉजिस्ट से जांच कराएं।',
+            'mr': 'सीटी अहवालातून स्पष्ट निष्कर्ष काढता आला नाही. कृपया रेडिओलॉजिस्टचा सल्ला घ्या.'
         },
-        'pathological_details': [
-            {'region': 'Parenchymal Organs', 'finding': 'Homogeneous attenuation throughout', 'status': 'Normal'},
-            {'region': 'Lymph Nodes', 'finding': 'No retroperitoneal adenopathy', 'status': 'Normal'},
-            {'region': 'Peritoneal Space', 'finding': 'No free fluid or collection', 'status': 'Normal'}
-        ],
-        'specialist_recommended': 'General Physician',
-        'specialist_qualification': 'MBBS or MD (General Medicine)',
-        'specialist_reason': 'General health monitoring and wellness advice.',
-        'recommended_organ_3d': 'stomach'
+        'pathological_details': [{'region': 'CT Verification Gate', 'finding': 'Radiologist review required.', 'status': 'Verification Needed'}],
+        'specialist_recommended': 'Radiologist / Qualified Physician',
+        'specialist_qualification': 'MBBS + MD (Radiodiagnosis)',
+        'specialist_reason': 'Direct radiologist interpretation required.',
+        'recommended_organ_3d': None,
     }
 
 
 def analyze_ultrasound(text: str, filename: str = "") -> Dict[str, Any]:
-    """Analyzes Abdominal and Pelvic Ultrasound (USG) reports."""
+    """Analyzes Abdominal and Pelvic Ultrasound (USG) report text without inventing centimeter/millimeter sizes."""
     txt = f"{_normalize_medical_tokens(text)} {_normalize_medical_tokens(filename)} {text.lower()}"
+    imp = _extract_impression_line(text)
 
-    # Fatty Liver (Hepatic Steatosis)
     if _has_positive_finding(txt, ['fatty liver', 'steatosis', 'hepatic echogenicity', 'hepatomegaly']):
-        grade = 'Grade 2' if 'grade 2' in txt or 'grade ii' in txt else 'Grade 1'
+        grade = 'Grade 2' if 'grade 2' in txt or 'grade ii' in txt else ('Grade 1' if 'grade 1' in txt or 'grade i' in txt else '')
         severity = 'Moderate' if grade == 'Grade 2' else 'Mild'
+        finding_line = imp or f'Report describes increased hepatic echogenicity / fatty liver{" (" + grade + ")" if grade else ""}.'
         return {
             'modality': 'ultrasound',
             'modality_display': 'Abdominal Ultrasound (USG)',
-            'condition_name': f'Hepatic Steatosis ({grade} Fatty Liver)',
+            'condition_name': f'Reported Hepatic Steatosis ({grade + " " if grade else ""}Fatty Liver)',
             'affected_organ': 'liver',
             'organ_display': 'Liver (Hepatic Parenchyma)',
+            'anatomical_region': 'liver',
             'severity': severity,
             'urgency': 'Gastroenterology / Lifestyle consultation recommended',
-            'primary_finding': f'Diffuse increase in hepatic parenchymal echogenicity with deep acoustic beam attenuation ({grade}).',
+            'primary_finding': finding_line,
             'simple_explanation': {
-                'en': 'Extra fat has accumulated inside your liver cells. In its early stages, this can be completely reversed through healthy diet, exercise, and avoiding alcohol or processed sugars.',
-                'hi': 'लिवर की कोशिकाओं में अतिरिक्त चर्बी (फैट) जमा हो गई है। सही खान-पान, व्यायाम और मीठा कम करके इसे पूरी तरह ठीक किया जा सकता है।',
-                'mr': 'लिव्हरच्या पेशींमध्ये अतिरिक्त चरबी साचली आहे (फॅटी लिव्हर). योग्य आहार, नियमित व्यायाम व वजनावर नियंत्रण ठेवून हा आजार पूर्णपणे बरा करता येतो.'
+                'en': f'The ultrasound report notes fatty liver changes: {finding_line}.',
+                'hi': f'अल्ट्रासाउंड रिपोर्ट में फैटी लिवर का उल्लेख है ({finding_line})।',
+                'mr': f'सोनोग्राफी अहवालात फॅटी लिव्हरचा उल्लेख आहे ({finding_line}).'
             },
-            'pathological_details': [
-                {'region': 'Liver Size', 'finding': 'Mildly enlarged liver span (~15.8 cm, hepatomegaly)', 'status': 'Mild'},
-                {'region': 'Hepatic Parenchyma', 'finding': 'Diffusely increased bright echoes with posterior attenuation', 'status': 'Abnormal'},
-                {'region': 'Intrahepatic Ducts', 'finding': 'No biliary dilatation seen', 'status': 'Normal'},
-                {'region': 'Portal Vein', 'finding': 'Normal calibre and hepatopetal flow', 'status': 'Normal'}
-            ],
+            'pathological_details': [{'region': 'Stated Liver USG Finding', 'finding': finding_line, 'status': 'Abnormal'}],
             'specialist_recommended': 'Gastroenterologist / Hepatologist',
             'specialist_qualification': 'MBBS + MD + DM (Gastroenterology) or DNB',
-            'specialist_reason': 'Assessment of liver enzymes (ALT/AST), dietary modification counseling, and metabolic risk factor management.',
+            'specialist_reason': 'Correlate with liver enzymes and metabolic guidance.',
             'recommended_organ_3d': 'liver'
         }
 
-    # Gallstones (Cholelithiasis)
     if _has_positive_finding(txt, ['cholelithiasis', 'gall stone', 'gallbladder stone', 'gallstones', 'acoustic shadow']):
+        finding_line = imp or 'Report notes gallstones / cholelithiasis.'
         return {
             'modality': 'ultrasound',
             'modality_display': 'Hepatobiliary Ultrasound (USG)',
-            'condition_name': 'Cholelithiasis (Gallbladder Stones)',
+            'condition_name': 'Reported Cholelithiasis (Gallbladder Stones)',
             'affected_organ': 'liver',
             'organ_display': 'Gallbladder & Biliary Tree',
+            'anatomical_region': 'liver',
             'severity': 'Moderate',
-            'urgency': 'Consult general surgeon for symptomatic evaluation',
-            'primary_finding': 'Intraluminal echogenic foci visualized within the gallbladder lumen casting prominent posterior acoustic shadowing.',
+            'urgency': 'Consult general surgeon or gastroenterologist',
+            'primary_finding': finding_line,
             'simple_explanation': {
-                'en': 'Solid crystalline stones have formed in your gallbladder. If they block bile drainage, they cause severe right upper abdominal pain after oily meals.',
-                'hi': 'पित्ताशय (गॉलब्लेडर) में पथरी पाई गई है। तला-भुना खाने के बाद पेट के ऊपरी हिस्से में दर्द हो सकता है।',
-                'mr': 'पित्ताशयामध्ये (Gallbladder) खडे झाले आहेत (पित्ताशयातील खडे). तेलकट अन्न खाल्यानंतर पोटात कळा येणे संभवते.'
+                'en': f'The ultrasound report describes gallstones: {finding_line}.',
+                'hi': f'अल्ट्रासाउंड रिपोर्ट में पित्ताशय की पथरी का उल्लेख है ({finding_line})।',
+                'mr': f'सोनोग्राफी अहवालात पित्ताशयातील खड्यांचा उल्लेख आहे ({finding_line}).'
             },
-            'pathological_details': [
-                {'region': 'Gallbladder Lumen', 'finding': 'Multiple mobile echogenic calculi largest measuring 11 mm', 'status': 'Abnormal'},
-                {'region': 'Gallbladder Wall', 'finding': 'Normal thickness (< 3 mm), no acute pericholecystic fluid', 'status': 'Normal'},
-                {'region': 'Common Bile Duct', 'finding': 'Normal diameter (4.2 mm) without choledocholithiasis', 'status': 'Normal'}
-            ],
+            'pathological_details': [{'region': 'Stated Gallbladder Finding', 'finding': finding_line, 'status': 'Abnormal'}],
             'specialist_recommended': 'General & Laparoscopic Surgeon',
             'specialist_qualification': 'MBBS + MS (General Surgery)',
-            'specialist_reason': 'Evaluation for elective laparoscopic cholecystectomy or symptomatic medical observation.',
+            'specialist_reason': 'Surgical/clinical review of gallbladder findings.',
             'recommended_organ_3d': 'liver'
         }
 
-    # Renal Calculi / Hydronephrosis on Ultrasound
     if _has_positive_finding(txt, ['renal calculus', 'kidney stone', 'nephrolithiasis', 'hydronephrosis', 'ureteric calculus', 'renal stone']):
+        finding_line = imp or 'Report mentions renal calculus / hydronephrosis.'
         return {
             'modality': 'ultrasound',
             'modality_display': 'Renal & Pelvis Ultrasound (USG KUB)',
-            'condition_name': 'Renal Calculus / Hydronephrosis (Kidney Stone)',
+            'condition_name': 'Reported Renal Calculus / Hydronephrosis (Kidney Stone)',
             'affected_organ': 'kidneys',
             'organ_display': 'Kidneys & Urinary Tract',
+            'anatomical_region': 'kidneys',
             'severity': 'Moderate',
-            'urgency': 'Urology / Nephrology consultation advised for stone clearance',
-            'primary_finding': 'Echogenic renal calculus with posterior acoustic shadowing and mild-to-moderate pelvicalyceal fullness.',
+            'urgency': 'Urology / Nephrology consultation advised',
+            'primary_finding': finding_line,
             'simple_explanation': {
-                'en': 'The ultrasound detected a kidney stone or urine back-pressure in the kidney. Increasing water intake and seeing a urologist/nephrologist is advised.',
-                'hi': 'अल्ट्रासाउंड में गुर्दे (किडनी) की पथरी या मूत्र नली में सूजन दिखी है। खूब पानी पिएं और यूरोलॉजिस्ट से मिलें।',
-                'mr': 'सोनोग्राफीमध्ये मूत्रपिंडात (किडनी) मुतखडा किंवा लघवी साचल्याचे आढळले आहे; भरपूर पाणी प्या व डॉक्टरांचा सल्ला घ्या.'
+                'en': f'The ultrasound report notes kidney stone / urinary tract changes: {finding_line}.',
+                'hi': f'अल्ट्रासाउंड रिपोर्ट में गुर्दे की पथरी का उल्लेख है ({finding_line})।',
+                'mr': f'सोनोग्राफी अहवालात मुतखड्याचा उल्लेख आहे ({finding_line}).'
             },
-            'pathological_details': [
-                {'region': 'Renal Parenchyma', 'finding': 'Echogenic calculus casting acoustic shadow', 'status': 'Abnormal'},
-                {'region': 'Collecting System', 'finding': 'Mild-to-moderate hydronephrosis', 'status': 'Abnormal'}
-            ],
+            'pathological_details': [{'region': 'Stated Renal USG Finding', 'finding': finding_line, 'status': 'Abnormal'}],
             'specialist_recommended': 'Urologist / Nephrologist',
             'specialist_qualification': 'MBBS + MS + MCh (Urology) / DM (Nephrology)',
-            'specialist_reason': 'Stone sizing, medical expulsive therapy, and preservation of kidney drainage.',
+            'specialist_reason': 'Clinical assessment of renal stone/drainage.',
             'recommended_organ_3d': 'kidneys'
         }
 
-    # Adaptive clinical fallback for appendicitis, ovarian cyst, PCOS, thyroid nodule, ascites, or no-text film
     dynamic_res = _analyze_unmatched_clinical_text('ultrasound', text, filename)
     if dynamic_res:
         return dynamic_res
 
-    # Default USG
+    explicit_normal = bool(
+        re.search(r'\b(normal\s+(?:usg|ultrasound|sonogram|abdomen|study)|no\s+(?:significant\s+)?abnormality|unremarkable|within\s+normal\s+limits)\b', txt)
+    )
+    if explicit_normal:
+        finding_line = imp or 'Written ultrasound report states normal / unremarkable findings.'
+        return {
+            'modality': 'ultrasound',
+            'modality_display': 'Abdominopelvic Ultrasound',
+            'condition_name': 'Normal Ultrasound Study (Per Report Text)',
+            'affected_organ': 'general',
+            'organ_display': 'Ultrasound Evaluation (Per Report)',
+            'severity': 'Normal',
+            'urgency': 'Routine health maintenance',
+            'primary_finding': finding_line,
+            'simple_explanation': {
+                'en': f'The written ultrasound report states normal findings: {finding_line}.',
+                'hi': 'लिखित अल्ट्रासाउंड रिपोर्ट सामान्य बताई गई है।',
+                'mr': 'लिखित सोनोग्राफी अहवाल सामान्य असल्याचे नमूद आहे.'
+            },
+            'pathological_details': [{'region': 'Stated USG Summary', 'finding': finding_line, 'status': 'Normal'}],
+            'specialist_recommended': 'General Physician',
+            'specialist_qualification': 'MBBS or MD (General Medicine)',
+            'specialist_reason': 'Routine clinical correlation.',
+            'recommended_organ_3d': None,
+        }
+
     return {
         'modality': 'ultrasound',
-        'modality_display': 'Abdominopelvic Ultrasound',
-        'condition_name': 'Normal Abdominal Sonogram',
-        'affected_organ': 'liver',
-        'organ_display': 'Abdominal Cavity',
-        'severity': 'Normal',
-        'urgency': 'Routine health maintenance',
-        'primary_finding': 'All abdominal viscera (liver, kidneys, spleen, pancreas, urinary bladder) within normal size and echotexture.',
+        'modality_display': 'Ultrasound Study (Verification Needed)',
+        'condition_name': 'Ultrasound Report Requires Physician Verification',
+        'affected_organ': 'general',
+        'organ_display': 'Radiologist Review Needed',
+        'anatomical_region': 'uncertain',
+        'severity': 'Verification Needed',
+        'urgency': 'Qualified radiologist/physician review required.',
+        'primary_finding': 'No confirmed ultrasound findings could be verified automatically.',
         'simple_explanation': {
-            'en': 'Your ultrasound scan looks completely normal. No stones, cysts, fatty changes, or fluid collections were seen.',
-            'hi': 'सोनोग्राफी (अल्ट्रासाउंड) में पेट के सभी अंग पूरी तरह स्वस्थ और सामान्य पाए गए हैं।',
-            'mr': 'सोनोग्राफी तपासणीत पोटातील सर्व अवयव पूर्णपणे निरोगी आणि व्यवस्थित आढळले आहेत.'
+            'en': 'Unable to verify findings from this ultrasound input automatically. Please consult a physician.',
+            'hi': 'सोनोग्राफी रिपोर्ट से स्पष्ट निष्कर्ष प्राप्त नहीं हो सका। कृपया डॉक्टर से जांच कराएं।',
+            'mr': 'सोनोग्राफी अहवालातून स्पष्ट निष्कर्ष काढता आला नाही. कृपया डॉक्टरांचा सल्ला घ्या.'
         },
-        'pathological_details': [
-            {'region': 'Liver & Gallbladder', 'finding': 'Normal echogenicity and wall thickness', 'status': 'Normal'},
-            {'region': 'Bilateral Kidneys', 'finding': 'Normal cortical thickness, no stones', 'status': 'Normal'},
-            {'region': 'Pelvic Organs', 'finding': 'No free fluid in pouch of Douglas', 'status': 'Normal'}
-        ],
-        'specialist_recommended': 'General Physician',
-        'specialist_qualification': 'MBBS or MD (General Medicine)',
-        'specialist_reason': 'Routine health check-up and balanced lifestyle maintenance.',
-        'recommended_organ_3d': 'liver'
+        'pathological_details': [{'region': 'Ultrasound Verification Gate', 'finding': 'Direct clinician review required.', 'status': 'Verification Needed'}],
+        'specialist_recommended': 'Radiologist / Qualified Physician',
+        'specialist_qualification': 'MBBS + MD (Radiodiagnosis)',
+        'specialist_reason': 'Direct clinician review required.',
+        'recommended_organ_3d': None,
     }
 
 
 def analyze_ecg(text: str, filename: str = "") -> Dict[str, Any]:
-    """Analyzes Electrocardiogram (ECG / EKG) reports and rhythm strips."""
+    """Analyzes Electrocardiogram (ECG / EKG) report text without inventing bpm/PR/QRS intervals."""
     txt = f"{_normalize_medical_tokens(text)} {_normalize_medical_tokens(filename)} {text.lower()}"
+    imp = _extract_impression_line(text)
+    hr_match = re.search(r'(\d{2,3})\s*(?:bpm|beats\s*/\s*min)', txt)
+    hr_detail = [{'region': 'Stated Heart Rate', 'finding': f'{hr_match.group(1)} bpm (per report text)', 'status': 'Normal'}] if hr_match else []
 
-    # Acute STEMI / Myocardial Infarction (Critical Emergency)
     if _has_positive_finding(txt, ['st elevation', 'stemi', 'hyperacute', 'myocardial infarction', 'anterior wall', 'inferior wall']):
+        finding_line = imp or 'Report mentions ST-elevation / acute myocardial infarction changes.'
         return {
             'modality': 'ecg',
             'modality_display': '12-Lead Electrocardiogram (ECG)',
-            'condition_name': 'Acute ST-Elevation Myocardial Infarction (Heart Attack)',
+            'condition_name': 'Reported Acute ST-Elevation / Myocardial Infarction Risk',
             'affected_organ': 'heart',
             'organ_display': 'Heart (Coronary Circulation)',
+            'anatomical_region': 'heart',
             'severity': 'Critical',
-            'urgency': 'CRITICAL EMERGENCY: Call 108 immediately! Rush to nearest Cath Lab / Cardiac ICU!',
-            'primary_finding': 'Significant convex ST-segment elevation (> 2 mm) with reciprocal ST depression indicating acute transmural myocardial ischemia.',
+            'urgency': 'CRITICAL EMERGENCY: Call 108 immediately! Reach nearest Cardiac ICU!',
+            'primary_finding': finding_line,
             'simple_explanation': {
-                'en': 'The ECG shows a critical lack of blood flow and oxygen to your heart muscle (Heart Attack). This requires immediate emergency hospitalization and clot-busting or stent treatment within minutes!',
-                'hi': 'ईसीजी में दिल के दौरे (हार्ट अटैक) का स्पष्ट संकेत है! यह जानलेवा स्थिति है, तुरंत 108 पर एम्बुलेंस बुलाएं और कार्डियक अस्पताल पहुंचें!',
-                'mr': 'ईसीजी तपासणीत तीव्र हृदयविकाराचा झटका (Heart Attack) स्पष्टपणे दिसत आहे. एका क्षणाचाही विलंब न करता ताबडतोब 108 वर फोन करून रुग्णालयात दाखल व्हा!'
+                'en': f'The ECG report indicates urgent ST-elevation / ischemia findings: {finding_line}. Seek emergency cardiac care immediately!',
+                'hi': f'ईसीजी रिपोर्ट में गंभीर हृदय आपातकाल (ST एलिवेशन/हार्ट अटैक) का उल्लेख है ({finding_line})। तुरंत 108 पर कॉल करें!',
+                'mr': f'ईसीजी अहवालात तातडीच्या हृदयविकाराचा उल्लेख आहे ({finding_line}). ताबडतोब 108 वर संपर्क साधा!'
             },
-            'pathological_details': [
-                {'region': 'ST-T Segments', 'finding': 'Significant elevation in V1-V4 with reciprocal depression in II, III, aVF', 'status': 'Critical'},
-                {'region': 'Heart Rate', 'finding': 'Sinus tachycardia (108 bpm)', 'status': 'Abnormal'},
-                {'region': 'Rhythm', 'finding': 'Acute transmural ischemic pattern', 'status': 'Critical'}
-            ],
+            'pathological_details': [{'region': 'Stated ECG Finding', 'finding': finding_line, 'status': 'Critical'}] + hr_detail,
             'specialist_recommended': 'Interventional Cardiologist',
             'specialist_qualification': 'MBBS + MD + DM (Cardiology) / FACC',
-            'specialist_reason': 'Emergency primary percutaneous coronary intervention (angioplasty / stenting) or thrombolytic therapy.',
+            'specialist_reason': 'Emergency physician/cardiologist ECG review required immediately.',
             'recommended_organ_3d': 'heart'
         }
 
-    # Cardiac Arrhythmia / Atrial Fibrillation
     if _has_positive_finding(txt, ['atrial fibrillation', 'afib', 'arrhythmia', 'irregularly irregular', 'absent p waves', 'fibrillatory']):
+        finding_line = imp or 'Report mentions atrial fibrillation / cardiac rhythm irregularity.'
         return {
             'modality': 'ecg',
             'modality_display': '12-Lead Electrocardiogram (ECG)',
-            'condition_name': 'Atrial Fibrillation (Cardiac Arrhythmia)',
+            'condition_name': 'Reported Atrial Fibrillation / Arrhythmia',
             'affected_organ': 'heart',
             'organ_display': 'Heart (Atrial Chambers)',
+            'anatomical_region': 'heart',
             'severity': 'Severe',
-            'urgency': 'Urgent cardiology evaluation for stroke risk reduction',
-            'primary_finding': 'Irregularly irregular R-R intervals with absent P waves and fine baseline fibrillatory waves.',
+            'urgency': 'Urgent cardiology evaluation required',
+            'primary_finding': finding_line,
             'simple_explanation': {
-                'en': 'Your heart is beating with an irregular and often fast rhythm. This can cause palpitations and increases the risk of blood clots traveling to the brain.',
-                'hi': 'दिल की धड़कन की लय अनियमित (अतालता) हो गई है। इससे दिल तेजी से धड़कता है और खून का थक्का जमने का खतरा बढ़ जाता है।',
-                'mr': 'हृदयाचे ठोके अनियमित पडत आहेत (Atrial Fibrillation). यामुळे छातीत धडधड होणे व रक्ताची गाठ तयार होण्याचा धोका वाढतो.'
+                'en': f'The ECG report notes irregular heart rhythm (arrhythmia): {finding_line}.',
+                'hi': f'ईसीजी रिपोर्ट में अनियमित धड़कन का उल्लेख है ({finding_line})।',
+                'mr': f'ईसीजी अहवालात अनियमित ठोक्यांचा उल्लेख आहे ({finding_line}).'
             },
-            'pathological_details': [
-                {'region': 'P Waves', 'finding': 'Absent, replaced by fibrillatory waves', 'status': 'Abnormal'},
-                {'region': 'R-R Intervals', 'finding': 'Completely irregular rhythm', 'status': 'Abnormal'},
-                {'region': 'Ventricular Response', 'finding': 'Controlled rate (~88 bpm)', 'status': 'Mild'}
-            ],
+            'pathological_details': [{'region': 'Stated Rhythm Finding', 'finding': finding_line, 'status': 'Abnormal'}] + hr_detail,
             'specialist_recommended': 'Cardiologist / Electrophysiologist',
             'specialist_qualification': 'MBBS + MD + DM (Cardiology)',
-            'specialist_reason': 'Rate/rhythm control medications, echocardiogram to rule out atrial clot, and anticoagulation therapy.',
+            'specialist_reason': 'Cardiology rhythm confirmation required.',
             'recommended_organ_3d': 'heart'
         }
 
-    # Adaptive clinical fallback for LBBB, RBBB, bradycardia, tachycardia, LVH, T-wave inversion, or no-text strip
     dynamic_res = _analyze_unmatched_clinical_text('ecg', text, filename)
     if dynamic_res:
         return dynamic_res
 
-    # Normal Sinus Rhythm
+    explicit_normal = bool(
+        re.search(r'\b(normal\s+sinus\s+rhythm|normal\s+ecg|normal\s+ekg|no\s+st[-\s]*t\s+changes|within\s+normal\s+limits)\b', txt)
+    )
+    if explicit_normal:
+        finding_line = imp or 'Written ECG report states normal sinus rhythm.'
+        return {
+            'modality': 'ecg',
+            'modality_display': '12-Lead Electrocardiogram (ECG)',
+            'condition_name': 'Normal Sinus Rhythm (Per Report Text)',
+            'affected_organ': 'heart',
+            'organ_display': 'Heart (Electrical Conduction)',
+            'anatomical_region': 'heart',
+            'severity': 'Normal',
+            'urgency': 'Routine preventive cardiovascular health',
+            'primary_finding': finding_line,
+            'simple_explanation': {
+                'en': f'The written ECG report indicates normal sinus rhythm: {finding_line}.',
+                'hi': 'लिखित ईसीजी रिपोर्ट सामान्य बताई गई है।',
+                'mr': 'लिखित ईसीजी अहवाल सामान्य असल्याचे नमूद आहे.'
+            },
+            'pathological_details': ([{'region': 'Stated ECG Summary', 'finding': finding_line, 'status': 'Normal'}] + hr_detail),
+            'specialist_recommended': 'General Physician',
+            'specialist_qualification': 'MBBS or MD (General Medicine)',
+            'specialist_reason': 'Routine cardiovascular follow-up.',
+            'recommended_organ_3d': 'heart'
+        }
+
     return {
         'modality': 'ecg',
-        'modality_display': '12-Lead Electrocardiogram (ECG)',
-        'condition_name': 'Normal Sinus Rhythm',
-        'affected_organ': 'heart',
-        'organ_display': 'Heart (Electrical Conduction)',
-        'severity': 'Normal',
-        'urgency': 'Routine preventive cardiovascular health',
-        'primary_finding': 'Regular sinus rhythm with normal P-wave morphology, PR interval (150 ms), narrow QRS complex (82 ms), and normal repolarization.',
+        'modality_display': 'ECG Review (Verification Needed)',
+        'condition_name': 'ECG Requires Cardiologist / Physician Verification',
+        'affected_organ': 'general',
+        'organ_display': 'Cardiology Review Needed',
+        'anatomical_region': 'uncertain',
+        'severity': 'Verification Needed',
+        'urgency': 'Direct physician/cardiologist review of the ECG strip is required.',
+        'primary_finding': 'No confirmed ECG interpretation could be verified automatically.',
         'simple_explanation': {
-            'en': 'Your ECG is completely normal. The heart is beating at a healthy, steady pace with normal electrical conduction.',
-            'hi': 'आपका ईसीजी बिल्कुल सामान्य है। दिल की धड़कन और बिजली का प्रवाह पूरी तरह स्वस्थ है।',
-            'mr': 'तुमचा ईसीजी पूर्णपणे सामान्य आहे. हृदयाचे ठोके आणि रक्ताभिसरणाची गती अत्यंत निरोगी आहे.'
+            'en': 'Unable to verify ECG findings automatically without a clear Vision analysis or written ECG report.',
+            'hi': 'ईसीजी से स्पष्ट निष्कर्ष प्राप्त नहीं हो सका। कृपया डॉक्टर से जांच कराएं।',
+            'mr': 'ईसीजी मधून स्पष्ट निष्कर्ष काढता आला नाही. कृपया डॉक्टरांचा सल्ला घ्या.'
         },
-        'pathological_details': [
-            {'region': 'Heart Rate', 'finding': '72 bpm (Normal 60-100 bpm)', 'status': 'Normal'},
-            {'region': 'PR Interval', 'finding': '152 ms (Normal 120-200 ms)', 'status': 'Normal'},
-            {'region': 'QRS Duration', 'finding': '84 ms (Normal < 100 ms)', 'status': 'Normal'},
-            {'region': 'ST-T Waves', 'finding': 'Isoelectric ST segment without T-wave inversion', 'status': 'Normal'}
-        ],
-        'specialist_recommended': 'General Physician',
-        'specialist_qualification': 'MBBS or MD (General Medicine)',
-        'specialist_reason': 'Routine wellness monitoring and cardiovascular fitness.',
-        'recommended_organ_3d': 'heart'
+        'pathological_details': [{'region': 'ECG Verification Gate', 'finding': 'Physician ECG review required.', 'status': 'Verification Needed'}],
+        'specialist_recommended': 'Cardiologist / General Physician',
+        'specialist_qualification': 'MBBS + MD / DM (Cardiology)',
+        'specialist_reason': 'Direct clinician ECG strip review required.',
+        'recommended_organ_3d': None,
     }
 
 
@@ -2739,18 +3174,22 @@ def process_medical_report(
     bone_part_hint: Optional[str] = None,
     visual_bone_part: Optional[str] = None,
     visual_anatomy: Optional[Dict[str, Any]] = None,
-    file_info: Optional[Dict[str, Any]] = None
+    file_info: Optional[Dict[str, Any]] = None,
+    vision_result: Optional[Dict[str, Any]] = None,
+    is_image_upload: bool = False,
 ) -> Dict[str, Any]:
     """
     Unified entry point for medical report analysis:
-    1. Identifies modality (X-Ray, MRI, CT, USG, ECG, Urine test, Blood test).
-    2. Dispatches cleanly without cross-request contamination.
+    1. When an image is analyzed by Gemini Vision, strictly prioritizes actual image
+       content (`image_category`, `anatomical_region`) over OCR keywords/filenames.
+    2. Never silently falls back to simulated findings or pixel heuristics when
+       GEMINI_API_KEY is missing/unavailable (escalates to Verification Needed while
+       preserving structured lab/PDF biomarker analysis).
     3. Runs independent anatomical consistency validation before returning final output.
-    4. Separates extracted original observations from AI-generated explanations & safety limits.
     """
     from services.validation_service import validate_radiology_output
     from services.radiology_service import has_validated_radiology_model
-    from services.ocr_service import extract_clinical_metadata
+    from services.ocr_service import extract_clinical_metadata, parse_medical_report_text
 
     request_analysis_id = str(uuid.uuid4())
     has_manual_values = bool(manual_data and any(
@@ -2761,7 +3200,21 @@ def process_medical_report(
     explicit_mod = MODALITY_ALIASES.get(raw_explicit_mod)
     auto_detected = detect_report_modality(text, filename, is_radiograph=is_radiograph)
 
-    if has_manual_values and explicit_mod is None and not is_radiograph:
+    vision_status = (vision_result or {}).get('status') if isinstance(vision_result, dict) else None
+    vision_ok = (vision_status == 'ok')
+    vision_cat = ((vision_result or {}).get('image_category') or '').lower() if vision_ok else ''
+
+    # Priority 1: Authentic Vision AI result dictates modality for medical image uploads
+    if vision_ok:
+        if not vision_result.get('is_medical_image') or vision_cat == 'non_medical':
+            modality = 'xray'
+        elif vision_cat in ('lab_report', 'urine_report'):
+            modality = 'urine_test' if vision_cat == 'urine_report' else 'blood_test'
+        elif vision_cat in ('xray', 'mri', 'ct_scan', 'ultrasound', 'ecg'):
+            modality = vision_cat
+        else:
+            modality = explicit_mod or 'xray'
+    elif has_manual_values and explicit_mod is None and not is_image_upload:
         modality = 'blood_test'
     elif bone_part_hint and str(bone_part_hint).strip().lower() not in ('', 'auto', 'general') and explicit_mod is None:
         modality = 'xray'
@@ -2778,10 +3231,31 @@ def process_medical_report(
     safe_ext = (os.path.splitext(filename or '')[1].lstrip('.').upper() or 'TEXT')
     logger.info(
         f"Processing report id={request_analysis_id[:8]} ext={safe_ext} modality={modality} "
-        f"is_radiograph={is_radiograph} hint_set={bool(bone_part_hint)}"
+        f"is_image={is_image_upload} vision_status={vision_status or 'none'} hint_set={bool(bone_part_hint)}"
     )
 
-    if modality == 'xray':
+    if vision_ok and (not vision_result.get('is_medical_image') or vision_cat not in ('lab_report', 'urine_report')):
+        # Image-based medical scan: strict Gemini Vision output (OCR/filenames cannot override)
+        result = build_vision_image_report(vision_result, text=text, explicit_modality=explicit_mod)
+    elif is_image_upload and vision_result and not vision_ok:
+        # Gemini Vision missing/unavailable/failed on an uploaded image:
+        # Preserve OCR lab report analysis ONLY when genuine biomarkers were extracted or manual values entered!
+        probe_params, _ = parse_medical_report_text(text, manual_data)
+        if probe_params or has_manual_values:
+            result = analyze_blood_test(text, filename, manual_data=manual_data)
+            if auto_detected == 'urine_test' or explicit_mod == 'urine_test':
+                result['modality'] = 'urine_test'
+                result['modality_display'] = 'Urine Routine / Urinalysis Report'
+            result['image_interpretation'] = {
+                'status': vision_status,
+                'configured': bool(vision_result.get('configured')),
+                'provider': vision_result.get('provider', 'gemini_vision'),
+                'message': vision_result.get('message', ''),
+            }
+        else:
+            # Never silently fall back to pixel heuristics or simulated templates!
+            result = build_vision_image_report(vision_result, text=text, explicit_modality=explicit_mod)
+    elif modality == 'xray':
         result = analyze_xray(
             text,
             filename,
@@ -2816,6 +3290,7 @@ def process_medical_report(
         filename=filename,
         explicit_hint=bone_part_hint,
         is_radiograph=is_radiograph,
+        vision_result=vision_result,
     )
 
     # Attach severity-calibrated specialist guidance & live verified doctor suggestions
@@ -2854,6 +3329,15 @@ def process_medical_report(
     result['anatomical_region'] = result.get('anatomical_region') or result.get('bone_part') or result.get('affected_organ')
     if file_info:
         result['file_info'] = file_info
+    if vision_result and 'vision_analysis' not in result:
+        result['vision_analysis'] = vision_result
+    if 'image_interpretation' not in result and vision_result:
+        result['image_interpretation'] = {
+            'status': vision_result.get('status'),
+            'configured': bool(vision_result.get('configured')),
+            'provider': vision_result.get('provider', 'gemini_vision'),
+            'message': vision_result.get('message', ''),
+        }
     result['extracted_report_data'] = {
         'metadata': extracted_meta,
         'impressions_in_report': [impression_line] if impression_line else [],
@@ -2882,22 +3366,39 @@ def process_medical_report(
             or ([result.get('primary_finding')] if 'verification' in sev_low else [])
         ),
         'confidence_level': (
-            'low' if is_uncertain else ('high' if (result.get('parameters') or impression_line) else 'moderate')
+            (vision_result.get('confidence_label') if vision_ok else 'low')
+            if is_uncertain or vision_ok
+            else ('high' if (result.get('parameters') or impression_line) else 'moderate')
         ),
+        'confidence_score': vision_result.get('confidence') if vision_ok else None,
         'requires_clinician_review': True,
     }
-    limitation_txt = (
-        'Text OCR cannot substitute for diagnostic radiology image reading; no validated fracture-detection AI model is configured locally.'
-        if modality in ('xray', 'mri', 'ct_scan', 'ultrasound') else
-        'Verify all extracted numbers, units, and laboratory reference ranges against your printed report.'
-    )
+    vision_configured = has_validated_radiology_model()
+    if modality in ('xray', 'mri', 'ct_scan', 'ultrasound', 'ecg'):
+        if vision_ok:
+            limitation_txt = (
+                'Analyzed via Gemini Vision AI (decision-support screening only, not an FDA-cleared diagnostic device). '
+                'Subtle hairline fractures or clinical findings still require qualified radiologist/physician confirmation.'
+            )
+        elif not vision_configured:
+            limitation_txt = (
+                'Medical image interpretation is unavailable because GEMINI_API_KEY is not configured on the server. '
+                'Do not interpret this result as normal or confirmed.'
+            )
+        else:
+            limitation_txt = (
+                (vision_result or {}).get('message')
+                or 'Automated image interpretation could not complete safely; qualified radiologist review required.'
+            )
+    else:
+        limitation_txt = 'Verify all extracted numbers, units, and laboratory reference ranges against your printed report.'
     result['uncertainty_and_safety'] = {
         'ai_generated_notice': 'AI-assisted summary only — never treats automated analysis as a confirmed clinical diagnosis.',
         'is_uncertain': is_uncertain,
-        'radiologist_review_required': bool(is_uncertain or modality in ('xray', 'mri', 'ct_scan', 'ultrasound')),
-        'imaging_model_configured': has_validated_radiology_model(),
+        'radiologist_review_required': bool(is_uncertain or modality in ('xray', 'mri', 'ct_scan', 'ultrasound', 'ecg')),
+        'imaging_model_configured': vision_configured,
         'limitation_disclosure': limitation_txt,
-        'model_limitation': limitation_txt if modality in ('xray', 'mri', 'ct_scan', 'ultrasound') else '',
+        'model_limitation': limitation_txt if modality in ('xray', 'mri', 'ct_scan', 'ultrasound', 'ecg') else '',
         'recommended_action': result.get('urgency') or 'Consult a qualified clinician or radiologist.',
     }
 

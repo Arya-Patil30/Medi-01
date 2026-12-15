@@ -496,8 +496,10 @@ def upload_report_for_patient(current_user):
     file_path = None
     filename_hint = title or ""
     is_radiograph = False
+    is_image_upload = False
     visual_bone_part = None
     visual_anatomy = None
+    vision_result = None
     file_info = None
 
     # If scenario_id provided, load authentic clinical scenario data
@@ -511,7 +513,11 @@ def upload_report_for_patient(current_user):
         file_path = f"admin_loaded_{scenario['filename']}"
 
     elif file:
-        from services.radiology_service import is_radiograph_image, detect_radiograph_anatomy_v2
+        from services.radiology_service import (
+            is_radiograph_image,
+            interpret_medical_image_evidence,
+            SUPPORTED_IMAGE_EXTENSIONS,
+        )
         from services.ocr_service import extract_text_from_file_detailed
         import uuid
         filename = f"admin_loaded_patient_{patient_id}_{uuid.uuid4().hex[:8]}_{secure_filename(file.filename)}"
@@ -533,12 +539,28 @@ def upload_report_for_patient(current_user):
                 'message': ocr_detail.get('message') or ocr_detail.get('error'),
             }), 400
 
-        is_radiograph = is_radiograph_image(full_path)
-        if is_radiograph:
-            visual_anatomy = detect_radiograph_anatomy_v2(full_path)
-            reg = visual_anatomy.get('region')
-            if not bone_part_hint and reg and reg != 'uncertain':
-                visual_bone_part = reg
+        ext_dot = os.path.splitext(full_path or '')[1].lower()
+        is_image_upload = ext_dot in SUPPORTED_IMAGE_EXTENSIONS
+        if is_image_upload:
+            vision_result = interpret_medical_image_evidence(full_path)
+            is_radiograph = bool(
+                vision_result.get('status') == 'ok'
+                and vision_result.get('image_category') in ('xray', 'mri', 'ct_scan', 'ultrasound')
+            ) or is_radiograph_image(full_path)
+            if vision_result.get('status') == 'ok':
+                reg = vision_result.get('anatomical_region')
+                visual_anatomy = {
+                    'region': reg,
+                    'confidence': vision_result.get('confidence', 0.0),
+                    'confidence_label': vision_result.get('confidence_label', 'low'),
+                    'quality': {
+                        'quality': vision_result.get('image_quality', 'moderate'),
+                        'issues': vision_result.get('quality_notes', []),
+                    },
+                    'source': 'gemini_vision',
+                }
+                if not bone_part_hint and reg and reg != 'uncertain':
+                    visual_bone_part = reg
 
         file_text = ocr_detail.get('text') or ''
         if file_text:
@@ -565,6 +587,8 @@ def upload_report_for_patient(current_user):
         visual_bone_part=visual_bone_part,
         visual_anatomy=visual_anatomy,
         file_info=file_info,
+        vision_result=vision_result,
+        is_image_upload=is_image_upload,
     )
 
     detected_modality = analysis.get('modality', modality or 'blood_test')
