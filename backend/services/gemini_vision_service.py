@@ -10,9 +10,13 @@ import os
 import io
 import json
 import time
+import errno
+import socket
+import ssl
 import base64
 import threading
 import logging
+import http.client
 import urllib.request
 import urllib.error
 from typing import Dict, Any, Optional, List
@@ -20,17 +24,47 @@ from PIL import Image, ImageOps
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_GEMINI_VISION_MODEL = 'gemini-3.5-flash'
+DEFAULT_GEMINI_VISION_MODEL = 'gemini-3.8-flash'
 FALLBACK_GEMINI_MODELS = [
-    'gemini-3.5-flash',
+    'gemini-3.8-flash',
     'gemini-3.5-flash-lite',
-    'gemini-flash-latest',
-    'gemini-2.5-pro',
-    'gemini-2.5-flash',
+    'gemini-3.5-flash',
 ]
 DEFAULT_TIMEOUT_SEC = 25.0
 DEFAULT_RPM_LIMIT = 30
 MAX_VISION_IMAGE_DIM = 1536
+MAX_RETRY_ATTEMPTS = 3
+RETRYABLE_HTTP_STATUS_CODES = (408, 429, 500, 502, 503, 504)
+MODEL_FALLBACK_HTTP_STATUS_CODES = (404, 408, 500, 502, 503, 504)
+_TRANSIENT_ERRNOS = {
+    getattr(errno, name, None)
+    for name in (
+        'ETIMEDOUT', 'ECONNRESET', 'ECONNABORTED', 'ECONNREFUSED',
+        'EHOSTUNREACH', 'ENETUNREACH', 'EAGAIN', 'EWOULDBLOCK',
+        'EPIPE', 'EAI_AGAIN', 'ESHUTDOWN',
+    )
+} - {None}
+_PERMANENT_URLERROR_TOKENS = (
+    'unknown url type',
+    'no host given',
+    'invalid url',
+    'certificate verify failed',
+)
+_TRANSIENT_URLERROR_TOKENS = (
+    'timed out',
+    'timeout',
+    'temporary failure',
+    'connection reset',
+    'connection aborted',
+    'connection refused',
+    'broken pipe',
+    'remote end closed',
+    'network is unreachable',
+    'host is unreachable',
+    'name resolution',
+    'try again',
+    'eof occurred in violation of protocol',
+)
 
 CANONICAL_CATEGORIES = {
     'xray', 'mri', 'ct_scan', 'ultrasound', 'ecg',
@@ -62,16 +96,22 @@ def get_gemini_model_name() -> str:
 
 
 def _get_timeout_sec() -> float:
+    raw = (os.environ.get('GEMINI_VISION_TIMEOUT_SEC') or '').strip()
+    if not raw:
+        return DEFAULT_TIMEOUT_SEC
     try:
-        val = float(os.environ.get('GEMINI_VISION_TIMEOUT_SEC', str(DEFAULT_TIMEOUT_SEC)))
-        return max(3.0, min(val, 60.0))
+        val = float(raw)
+        return max(3.0, min(val, 120.0))
     except Exception:
         return DEFAULT_TIMEOUT_SEC
 
 
 def _get_rpm_limit() -> int:
+    raw = (os.environ.get('GEMINI_VISION_RPM_LIMIT') or '').strip()
+    if not raw:
+        return DEFAULT_RPM_LIMIT
     try:
-        val = int(os.environ.get('GEMINI_VISION_RPM_LIMIT', str(DEFAULT_RPM_LIMIT)))
+        val = int(raw)
         return max(1, min(val, 300))
     except Exception:
         return DEFAULT_RPM_LIMIT
@@ -292,21 +332,90 @@ def _normalize_gemini_payload(raw_json: Dict[str, Any], img_meta: Dict[str, Any]
     }
 
 
-def _call_gemini_generate_content(endpoint: str, api_key: str, body: Dict[str, Any], timeout_sec: float) -> Dict[str, Any]:
-    """Executes HTTPS POST request to Gemini API (isolated helper for clean unit mocking)."""
-    encoded = json.dumps(body).encode('utf-8')
-    req = urllib.request.Request(
-        endpoint,
-        data=encoded,
-        method='POST',
-        headers={
-            'Content-Type': 'application/json',
-            'x-goog-api-key': api_key,
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-        raw_text = resp.read().decode('utf-8')
-        return json.loads(raw_text)
+def _compute_backoff_delay(attempt: int) -> float:
+    """Returns exponential backoff delay in seconds (1s, 2s, capped at 8s)."""
+    return float(min(8.0, 2 ** attempt))
+
+
+def _is_transient_url_error(exc: urllib.error.URLError) -> bool:
+    """Returns True only when URLError wraps a timeout or temporary connection failure."""
+    reason = getattr(exc, 'reason', None)
+    if isinstance(reason, (TimeoutError, socket.timeout, ConnectionError, http.client.HTTPException)):
+        return True
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return False
+    if isinstance(reason, ssl.SSLEOFError):
+        return True
+    if isinstance(reason, ssl.SSLError):
+        return 'timed out' in str(reason).lower()
+    if isinstance(reason, OSError) and getattr(reason, 'errno', None) in _TRANSIENT_ERRNOS:
+        return True
+
+    reason_text = str(reason if reason is not None else exc).lower()
+    if any(tok in reason_text for tok in _PERMANENT_URLERROR_TOKENS):
+        return False
+    return any(tok in reason_text for tok in _TRANSIENT_URLERROR_TOKENS)
+
+
+def _call_gemini_generate_content(
+    endpoint: str,
+    api_key: str,
+    body: Dict[str, Any],
+    timeout_sec: float
+) -> Dict[str, Any]:
+    """POST to Gemini, retrying only temporary HTTP/timeout/connection failures (max 3 attempts)."""
+    encoded = json.dumps(body).encode("utf-8")
+
+    for attempt in range(MAX_RETRY_ATTEMPTS):
+        req = urllib.request.Request(
+            endpoint,
+            data=encoded,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
+        )
+
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        except urllib.error.HTTPError as exc:
+            if exc.code not in RETRYABLE_HTTP_STATUS_CODES or attempt >= MAX_RETRY_ATTEMPTS - 1:
+                raise
+
+            delay = _compute_backoff_delay(attempt)
+            logger.warning(
+                "Gemini temporary HTTP %s; retry %s/%s after %.1fs",
+                exc.code, attempt + 1, MAX_RETRY_ATTEMPTS - 1, delay
+            )
+            time.sleep(delay)
+
+        except urllib.error.URLError as exc:
+            if not _is_transient_url_error(exc) or attempt >= MAX_RETRY_ATTEMPTS - 1:
+                raise
+
+            delay = _compute_backoff_delay(attempt)
+            reason_name = type(getattr(exc, 'reason', exc)).__name__
+            logger.warning(
+                "Gemini transient URLError (%s); retry %s/%s after %.1fs",
+                reason_name, attempt + 1, MAX_RETRY_ATTEMPTS - 1, delay
+            )
+            time.sleep(delay)
+
+        except (TimeoutError, socket.timeout, ConnectionError, http.client.HTTPException) as exc:
+            if attempt >= MAX_RETRY_ATTEMPTS - 1:
+                raise
+
+            delay = _compute_backoff_delay(attempt)
+            logger.warning(
+                "Gemini connection/timeout error (%s); retry %s/%s after %.1fs",
+                type(exc).__name__, attempt + 1, MAX_RETRY_ATTEMPTS - 1, delay
+            )
+            time.sleep(delay)
+
+    raise RuntimeError("Gemini request failed after retries")
 
 
 def analyze_medical_image_with_gemini(file_path: str) -> Dict[str, Any]:
@@ -382,7 +491,6 @@ def analyze_medical_image_with_gemini(file_path: str) -> Dict[str, Any]:
         },
     }
 
-    last_http_404 = False
     used_model = primary_model
     resp_json = None
     try:
@@ -391,21 +499,23 @@ def analyze_medical_image_with_gemini(file_path: str) -> Dict[str, Any]:
             endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{m_name}:generateContent"
             try:
                 resp_json = _call_gemini_generate_content(endpoint, api_key, request_body, timeout_sec)
-                last_http_404 = False
                 break
             except urllib.error.HTTPError as http_err:
-                if getattr(http_err, 'code', 0) == 404 and idx < len(candidate_models) - 1:
-                    last_http_404 = True
-                    logger.info(f"Gemini model {m_name} returned 404; trying fallback model.")
+                code = getattr(http_err, "code", 0)
+                if code in MODEL_FALLBACK_HTTP_STATUS_CODES and idx < len(candidate_models) - 1:
+                    logger.warning(
+                        "Gemini model %s returned HTTP %s; trying fallback model.",
+                        m_name, code
+                    )
                     continue
                 raise
 
-        if resp_json is None and last_http_404:
+        if resp_json is None:
             return {
                 'status': 'error',
                 'configured': True,
                 'provider': 'gemini_vision',
-                'message': 'No compatible Gemini Vision model endpoint responded (HTTP 404).',
+                'message': 'No compatible Gemini Vision model endpoint responded.',
             }
 
         candidates = resp_json.get('candidates') or []
@@ -444,7 +554,7 @@ def analyze_medical_image_with_gemini(file_path: str) -> Dict[str, Any]:
 
     except urllib.error.HTTPError as http_err:
         code = getattr(http_err, 'code', 0)
-        logger.warning(f"Gemini Vision HTTPError status={code}")
+        logger.warning("Gemini Vision HTTPError status=%s", code)
         if code == 429:
             return {
                 'status': 'rate_limited',
@@ -459,13 +569,20 @@ def analyze_medical_image_with_gemini(file_path: str) -> Dict[str, Any]:
                 'provider': 'gemini_vision',
                 'message': 'Gemini Vision authentication failed on the backend. Check GEMINI_API_KEY configuration.',
             }
+        if code == 404:
+            return {
+                'status': 'error',
+                'configured': True,
+                'provider': 'gemini_vision',
+                'message': 'No compatible Gemini Vision model endpoint responded (HTTP 404).',
+            }
         return {
             'status': 'error',
             'configured': True,
             'provider': 'gemini_vision',
             'message': f'Gemini Vision service error (HTTP {code}). Automated image interpretation is unavailable.',
         }
-    except TimeoutError:
+    except (TimeoutError, socket.timeout):
         logger.warning("Gemini Vision request timed out")
         return {
             'status': 'timeout',
@@ -474,9 +591,14 @@ def analyze_medical_image_with_gemini(file_path: str) -> Dict[str, Any]:
             'message': 'Medical image analysis timed out waiting for Gemini Vision. Please retry or request radiologist review.',
         }
     except urllib.error.URLError as url_err:
-        reason_str = str(getattr(url_err, 'reason', url_err))
-        is_to = 'timed out' in reason_str.lower()
-        logger.warning(f"Gemini Vision URLError timeout={is_to}")
+        reason = getattr(url_err, 'reason', url_err)
+        reason_str = str(reason)
+        is_to = (
+            isinstance(reason, (TimeoutError, socket.timeout))
+            or 'timed out' in reason_str.lower()
+            or 'timeout' in reason_str.lower()
+        )
+        logger.warning("Gemini Vision URLError timeout=%s", is_to)
         return {
             'status': 'timeout' if is_to else 'network_error',
             'configured': True,
@@ -486,6 +608,14 @@ def analyze_medical_image_with_gemini(file_path: str) -> Dict[str, Any]:
                 if is_to else
                 'Could not reach Gemini Vision service from the backend server.'
             ),
+        }
+    except (ConnectionError, http.client.HTTPException) as conn_err:
+        logger.warning("Gemini Vision connection error (%s)", type(conn_err).__name__)
+        return {
+            'status': 'network_error',
+            'configured': True,
+            'provider': 'gemini_vision',
+            'message': 'Could not reach Gemini Vision service from the backend server.',
         }
     except Exception as exc:
         logger.warning(f"Gemini Vision parse/runtime failure: {type(exc).__name__}")

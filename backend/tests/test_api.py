@@ -1882,5 +1882,225 @@ def test_frontend_never_exposes_gemini_api_key():
                 assert 'generativelanguage.googleapis.com' not in content, f"Direct API URL in {full}"
 
 
+class _FakeUrlopenResponse:
+    """Minimal context-manager HTTP response stub for urllib.request.urlopen tests."""
+    def __init__(self, payload: dict):
+        self._raw = json.dumps(payload).encode('utf-8')
+
+    def read(self):
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+def _make_gemini_candidate_response(region: str = 'hand', category: str = 'xray') -> dict:
+    return {
+        'candidates': [{
+            'content': {
+                'parts': [{
+                    'text': json.dumps({
+                        'is_medical_image': True,
+                        'image_category': category,
+                        'anatomical_region': region,
+                        'projection_or_view': 'PA',
+                        'image_quality': 'good',
+                        'confidence': 0.91,
+                        'fracture_or_acute_sign': 'none_visible',
+                        'visual_findings_only': [],
+                        'primary_summary': f'{region} scan evaluated cleanly.',
+                        'uncertainty_notes': [],
+                        'suspected_severity': 'Normal',
+                    })
+                }]
+            }
+        }]
+    }
+
+
+def _write_temp_xray(tmp_path) -> str:
+    p = tmp_path / 'sample_hand.png'
+    _build_synthetic_xray('hand').save(p, format='PNG')
+    return str(p)
+
+
+def test_gemini_vision_retry_backoff_and_secret_safe_logging(monkeypatch, caplog):
+    """Covers HTTP 503/429 retries, Timeout/URLError retries, non-retry on permanent errors, and log hygiene."""
+    import logging
+    import urllib.error
+    from services import gemini_vision_service
+
+    secret_key = 'AIzaSyFakeSecretUnitTestKey999'
+    endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent'
+
+    # 1. HTTP 503 retries twice with exponential backoff (1.0s, 2.0s) then succeeds on 3rd attempt
+    sleep_delays = []
+    monkeypatch.setattr(gemini_vision_service.time, 'sleep', lambda d: sleep_delays.append(d))
+    calls = {'n': 0}
+
+    def _urlopen_503(req, timeout=0):
+        calls['n'] += 1
+        if calls['n'] < 3:
+            raise urllib.error.HTTPError(endpoint, 503, 'Service Unavailable', {}, None)
+        return _FakeUrlopenResponse(_make_gemini_candidate_response('hand'))
+
+    monkeypatch.setattr(gemini_vision_service.urllib.request, 'urlopen', _urlopen_503)
+    with caplog.at_level(logging.WARNING):
+        out_503 = gemini_vision_service._call_gemini_generate_content(endpoint, secret_key, {'x': 1}, 45.0)
+    assert calls['n'] == 3
+    assert sleep_delays == [1.0, 2.0]
+    assert 'candidates' in out_503
+    assert secret_key not in caplog.text
+
+    # 2. HTTP 429 retries with exponential backoff then succeeds on attempt 2
+    sleep_delays.clear()
+    calls['n'] = 0
+
+    def _urlopen_429(req, timeout=0):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            raise urllib.error.HTTPError(endpoint, 429, 'Too Many Requests', {}, None)
+        return _FakeUrlopenResponse(_make_gemini_candidate_response('foot'))
+
+    monkeypatch.setattr(gemini_vision_service.urllib.request, 'urlopen', _urlopen_429)
+    out_429 = gemini_vision_service._call_gemini_generate_content(endpoint, secret_key, {'x': 1}, 45.0)
+    assert calls['n'] == 2
+    assert sleep_delays == [1.0]
+    assert 'candidates' in out_429
+
+    # 3. Socket/TimeoutError and transient URLError retry up to max 3 attempts
+    for transient_exc in (
+        TimeoutError('timed out'),
+        urllib.error.URLError(TimeoutError('connect timed out')),
+        urllib.error.URLError(ConnectionResetError('reset by peer')),
+    ):
+        sleep_delays.clear()
+        calls['n'] = 0
+
+        def _urlopen_timeout(req, timeout=0, exc_obj=transient_exc):
+            calls['n'] += 1
+            if calls['n'] < 3:
+                raise exc_obj
+            return _FakeUrlopenResponse(_make_gemini_candidate_response('wrist'))
+
+        monkeypatch.setattr(gemini_vision_service.urllib.request, 'urlopen', _urlopen_timeout)
+        out_to = gemini_vision_service._call_gemini_generate_content(endpoint, secret_key, {'x': 1}, 45.0)
+        assert calls['n'] == 3
+        assert sleep_delays == [1.0, 2.0]
+        assert 'candidates' in out_to
+
+    # 4. Permanent HTTP 400 / 401 / 403 and non-transient URLError must NOT retry
+    for perm_exc in (
+        urllib.error.HTTPError(endpoint, 400, 'Bad Request', {}, None),
+        urllib.error.HTTPError(endpoint, 401, 'Unauthorized', {}, None),
+        urllib.error.HTTPError(endpoint, 403, 'Forbidden', {}, None),
+        urllib.error.URLError('unknown url type: ftp'),
+    ):
+        sleep_delays.clear()
+        calls['n'] = 0
+
+        def _urlopen_perm(req, timeout=0, exc_obj=perm_exc):
+            calls['n'] += 1
+            raise exc_obj
+
+        monkeypatch.setattr(gemini_vision_service.urllib.request, 'urlopen', _urlopen_perm)
+        try:
+            gemini_vision_service._call_gemini_generate_content(endpoint, secret_key, {'x': 1}, 45.0)
+            assert False, f'Expected {type(perm_exc)} to be raised immediately'
+        except (urllib.error.HTTPError, urllib.error.URLError):
+            pass
+        assert calls['n'] == 1, f'Permanent error retried unexpectedly: {perm_exc}'
+        assert sleep_delays == []
+
+
+def test_gemini_vision_model_fallback_env_config_and_graceful_failures(monkeypatch, tmp_path):
+    """Covers env model/timeout/RPM, primary success, 404 fallback, auth no-fallback, and all-fail."""
+    import urllib.error
+    from services import gemini_vision_service
+
+    img_path = _write_temp_xray(tmp_path)
+    monkeypatch.setenv('GEMINI_API_KEY', 'unit-test-gemini-key')
+    monkeypatch.setenv('GEMINI_VISION_MODEL', 'gemini-3.8-flash')
+    monkeypatch.setenv('GEMINI_VISION_TIMEOUT_SEC', '45')
+    monkeypatch.setenv('GEMINI_VISION_RPM_LIMIT', '10')
+    monkeypatch.setattr(gemini_vision_service.time, 'sleep', lambda _d: None)
+    gemini_vision_service._reset_rate_limiter_for_tests()
+
+    # 1. Successful primary model response + timeout=45 forwarded to urlopen
+    seen_endpoints = []
+    seen_timeouts = []
+
+    def _urlopen_primary_ok(req, timeout=0):
+        seen_endpoints.append(req.full_url)
+        seen_timeouts.append(timeout)
+        return _FakeUrlopenResponse(_make_gemini_candidate_response('hand'))
+
+    monkeypatch.setattr(gemini_vision_service.urllib.request, 'urlopen', _urlopen_primary_ok)
+    res_ok = gemini_vision_service.analyze_medical_image_with_gemini(img_path)
+    assert res_ok['status'] == 'ok'
+    assert res_ok['model'] == 'gemini-3.8-flash'
+    assert res_ok['anatomical_region'] == 'hand'
+    assert seen_timeouts == [45.0]
+    assert 'models/gemini-3.8-flash:generateContent' in seen_endpoints[0]
+
+    # 2. HTTP 404 model fallback: primary 404 immediately tries fallback without retries
+    seen_endpoints.clear()
+    gemini_vision_service._reset_rate_limiter_for_tests()
+
+    def _urlopen_404_then_ok(req, timeout=0):
+        seen_endpoints.append(req.full_url)
+        if 'gemini-3.8-flash' in req.full_url:
+            raise urllib.error.HTTPError(req.full_url, 404, 'Not Found', {}, None)
+        return _FakeUrlopenResponse(_make_gemini_candidate_response('foot'))
+
+    monkeypatch.setattr(gemini_vision_service.urllib.request, 'urlopen', _urlopen_404_then_ok)
+    res_fb = gemini_vision_service.analyze_medical_image_with_gemini(img_path)
+    assert res_fb['status'] == 'ok'
+    assert res_fb['model'] == 'gemini-3.5-flash-lite'
+    assert res_fb['anatomical_region'] == 'foot'
+    assert len(seen_endpoints) == 2
+
+    # 3. Permanent HTTP 401/403 authentication errors: no retries and NO fallback models
+    for auth_code in (401, 403):
+        seen_endpoints.clear()
+        gemini_vision_service._reset_rate_limiter_for_tests()
+
+        def _urlopen_auth_fail(req, timeout=0, code=auth_code):
+            seen_endpoints.append(req.full_url)
+            raise urllib.error.HTTPError(req.full_url, code, 'Auth Error', {}, None)
+
+        monkeypatch.setattr(gemini_vision_service.urllib.request, 'urlopen', _urlopen_auth_fail)
+        res_auth = gemini_vision_service.analyze_medical_image_with_gemini(img_path)
+        assert res_auth['status'] == 'auth_error'
+        assert len(seen_endpoints) == 1, f'Expected single attempt for HTTP {auth_code}, got {seen_endpoints}'
+
+    # 4. All models failing gracefully (HTTP 503 retries x3 per model across all configured models)
+    seen_endpoints.clear()
+    gemini_vision_service._reset_rate_limiter_for_tests()
+
+    def _urlopen_all_503(req, timeout=0):
+        seen_endpoints.append(req.full_url)
+        raise urllib.error.HTTPError(req.full_url, 503, 'Unavailable', {}, None)
+
+    monkeypatch.setattr(gemini_vision_service.urllib.request, 'urlopen', _urlopen_all_503)
+    res_all_fail = gemini_vision_service.analyze_medical_image_with_gemini(img_path)
+    assert res_all_fail['status'] == 'error'
+    assert '503' in res_all_fail['message']
+    assert len(seen_endpoints) == 9  # 3 models x 3 attempts each
+
+    # 5. RPM limit read from GEMINI_VISION_RPM_LIMIT=10: 10 allowed, 11th rate-limited
+    gemini_vision_service._reset_rate_limiter_for_tests()
+    monkeypatch.setattr(gemini_vision_service.urllib.request, 'urlopen', _urlopen_primary_ok)
+    for idx in range(10):
+        res_r = gemini_vision_service.analyze_medical_image_with_gemini(img_path)
+        assert res_r['status'] == 'ok', f'Unexpected failure on call {idx + 1}: {res_r}'
+    res_limit = gemini_vision_service.analyze_medical_image_with_gemini(img_path)
+    assert res_limit['status'] == 'rate_limited'
+
+
+
 
 
