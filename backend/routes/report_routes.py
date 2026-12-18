@@ -1,11 +1,17 @@
 import os
 import json
 import uuid
+import logging
 from flask import Blueprint, request, jsonify, current_app
 from werkzeug.utils import secure_filename
 from models import db, MedicalReport, AuditLog
 from auth_helper import token_required, optional_token
 from services.ocr_service import extract_text_from_file, extract_text_from_file_detailed
+from services.image_utils import (
+    parse_optional_positive_int,
+    verify_uploaded_file_bytes,
+    log_upload_stage_event,
+)
 from services.radiology_service import (
     is_radiograph_image,
     detect_radiograph_anatomy_v2,
@@ -101,12 +107,54 @@ def upload_and_analyze_report(current_user):
             unique_tag = uuid.uuid4().hex[:8]
             filename = f"{user_prefix}{unique_tag}_{safe_name}"
             full_path = os.path.join(current_app.config['UPLOAD_FOLDER'], filename)
+
+            # Rewind upload stream if seekable so zero leading bytes are missed
+            if hasattr(file, 'stream') and hasattr(file.stream, 'seek'):
+                try:
+                    file.stream.seek(0)
+                except Exception:
+                    pass
             file.save(full_path)
             file_path = filename
+
+            ext_dot = os.path.splitext(full_path or '')[1].lower()
+            upload_mime = (
+                request.form.get('original_mime_type')
+                or getattr(file, 'mimetype', None)
+                or 'unknown'
+            )
+            original_size = parse_optional_positive_int(request.form.get('original_file_size'))
+            expected_upload_size = parse_optional_positive_int(request.form.get('upload_file_size'))
+            size_ok, received_size, size_err = verify_uploaded_file_bytes(
+                full_path,
+                original_size=original_size,
+                expected_upload_size=expected_upload_size,
+                mime_type=upload_mime,
+                file_ext=ext_dot,
+                stage='file_save',
+            )
+            if not size_ok:
+                try:
+                    if os.path.exists(full_path):
+                        os.remove(full_path)
+                except Exception:
+                    pass
+                return jsonify(size_err), 400
 
             # Inspect file integrity, page count, and extract digital/OCR text in strict page order
             ocr_detail = extract_text_from_file_detailed(full_path)
             if ocr_detail.get('error'):
+                log_upload_stage_event(
+                    logging.ERROR,
+                    ocr_detail.get('processing_stage') or 'ocr_and_decode',
+                    ocr_detail.get('message') or str(ocr_detail.get('error')),
+                    original_size=original_size,
+                    expected_upload_size=expected_upload_size,
+                    received_size=received_size,
+                    mime_type=upload_mime,
+                    file_ext=ext_dot,
+                    extra=f"error_code={ocr_detail.get('error_code')}",
+                )
                 try:
                     if os.path.exists(full_path):
                         os.remove(full_path)
@@ -117,10 +165,21 @@ def upload_and_analyze_report(current_user):
                     'message': ocr_detail.get('message') or ocr_detail.get('error'),
                 }), 400
 
-            ext_dot = os.path.splitext(full_path or '')[1].lower()
             is_image_upload = ext_dot in SUPPORTED_IMAGE_EXTENSIONS
             if is_image_upload:
                 vision_result = interpret_medical_image_evidence(full_path)
+                if vision_result.get('status') in ('corrupted_image', 'error'):
+                    log_upload_stage_event(
+                        logging.WARNING,
+                        'vision_interpretation',
+                        vision_result.get('message') or 'Vision stage issue',
+                        original_size=original_size,
+                        expected_upload_size=expected_upload_size,
+                        received_size=received_size,
+                        mime_type=upload_mime,
+                        file_ext=ext_dot,
+                        extra=f"status={vision_result.get('status')}",
+                    )
                 is_radiograph = bool(
                     vision_result.get('status') == 'ok'
                     and vision_result.get('image_category') in ('xray', 'mri', 'ct_scan', 'ultrasound')
@@ -147,11 +206,16 @@ def upload_and_analyze_report(current_user):
             file_info = {
                 'filename': resolved_filename or safe_name,
                 'format': ocr_detail.get('file_format') or os.path.splitext(resolved_filename or safe_name)[1].lstrip('.').upper(),
+                'mime_type': upload_mime,
                 'page_count': ocr_detail.get('page_count', 1),
                 'pages_processed': ocr_detail.get('pages_processed', 1),
                 'digital_pages': ocr_detail.get('digital_pages', 0),
                 'ocr_pages': ocr_detail.get('ocr_pages', 0),
-                'size_bytes': os.path.getsize(full_path) if os.path.exists(full_path) else 0,
+                'size_bytes': received_size,
+                'received_size_bytes': received_size,
+                'original_size_bytes': original_size if original_size is not None else received_size,
+                'upload_size_verified': True,
+                'recovered_truncated_stream': bool((ocr_detail.get('image_decode') or {}).get('recovered_truncated')),
             }
 
     # Process through Medical AI Service (guarantees Vision-first modality & independent safety gate)

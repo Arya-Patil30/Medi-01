@@ -21,6 +21,7 @@ import urllib.request
 import urllib.error
 from typing import Dict, Any, Optional, List
 from PIL import Image, ImageOps
+from services.image_utils import open_image_safe
 
 logger = logging.getLogger(__name__)
 
@@ -138,37 +139,38 @@ def _reset_rate_limiter_for_tests():
 
 def _prepare_image_payload(file_path: str) -> Dict[str, Any]:
     """
-    Safely decodes an image with EXIF orientation applied, preserves anatomical detail
-    up to 1536px, and encodes clean PNG/JPEG bytes for Gemini Vision API.
+    Safely decodes an image with EXIF orientation applied (including valid JPEGs lacking
+    trailing EOI bytes), preserves anatomical detail up to 1536px, and encodes clean
+    PNG/JPEG bytes for Gemini Vision API.
     """
-    with Image.open(file_path) as im:
-        orig_w, orig_h = im.size
-        im = ImageOps.exif_transpose(im)
-        if im.mode not in ('RGB', 'L'):
-            rgb = im.convert('RGB')
-        elif im.mode == 'L':
-            rgb = im.convert('RGB')
-        else:
-            rgb = im.copy()
+    im, _ = open_image_safe(file_path)
+    orig_w, orig_h = im.size
+    im = ImageOps.exif_transpose(im)
+    if im.mode not in ('RGB', 'L'):
+        rgb = im.convert('RGB')
+    elif im.mode == 'L':
+        rgb = im.convert('RGB')
+    else:
+        rgb = im.copy()
 
-        if max(rgb.size) > MAX_VISION_IMAGE_DIM:
-            rgb.thumbnail((MAX_VISION_IMAGE_DIM, MAX_VISION_IMAGE_DIM), Image.Resampling.LANCZOS)
+    if max(rgb.size) > MAX_VISION_IMAGE_DIM:
+        rgb.thumbnail((MAX_VISION_IMAGE_DIM, MAX_VISION_IMAGE_DIM), Image.Resampling.LANCZOS)
 
-        buf = io.BytesIO()
-        ext = os.path.splitext(file_path or '')[1].lower()
-        if ext in ('.jpg', '.jpeg'):
-            rgb.save(buf, format='JPEG', quality=92, optimize=True)
-            mime_type = 'image/jpeg'
-        else:
-            rgb.save(buf, format='PNG', optimize=True)
-            mime_type = 'image/png'
+    buf = io.BytesIO()
+    ext = os.path.splitext(file_path or '')[1].lower()
+    if ext in ('.jpg', '.jpeg'):
+        rgb.save(buf, format='JPEG', quality=92, optimize=True)
+        mime_type = 'image/jpeg'
+    else:
+        rgb.save(buf, format='PNG', optimize=True)
+        mime_type = 'image/png'
 
-        return {
-            'mime_type': mime_type,
-            'base64_data': base64.b64encode(buf.getvalue()).decode('ascii'),
-            'original_width': orig_w,
-            'original_height': orig_h,
-        }
+    return {
+        'mime_type': mime_type,
+        'base64_data': base64.b64encode(buf.getvalue()).decode('ascii'),
+        'original_width': orig_w,
+        'original_height': orig_h,
+    }
 
 
 _SYSTEM_PROMPT = (

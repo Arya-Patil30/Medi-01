@@ -2,9 +2,13 @@ import os
 import io
 import re
 import hashlib
+import logging
 import threading
 from PIL import Image, ImageOps
 import pypdf
+from services.image_utils import open_image_safe
+
+logger = logging.getLogger(__name__)
 
 # Content-hash cache for extracted OCR text (sub-millisecond repeat/re-analysis)
 _OCR_TEXT_CACHE = {}
@@ -1277,27 +1281,17 @@ def group_ocr_boxes_into_lines(ocr_result):
 def optimize_image_for_fast_ocr(img_input, max_dimension=1350):
     """
     Downscales oversized camera scans (e.g. 4000x3000px) to optimal OCR resolution (max 1350px).
-    Uses draft decoding + thumbnailing + EXIF orientation normalization so large mobile
+    Uses safe image decoding + thumbnailing + EXIF orientation normalization so large mobile
     camera photos preserve readability without spiking server memory.
     """
     try:
-        if isinstance(img_input, bytes):
-            img = Image.open(io.BytesIO(img_input))
-        elif isinstance(img_input, str):
-            img = Image.open(img_input)
-        else:
-            img = img_input
+        img, _decode_meta = open_image_safe(img_input)
 
         try:
             exif = img.getexif()
             orientation = exif.get(274, 1) if exif else 1
         except Exception:
             orientation = 1
-
-        try:
-            img.draft('RGB', (max_dimension * 2, max_dimension * 2))
-        except Exception:
-            pass
 
         w, h = img.size
         if max(w, h) > max_dimension:
@@ -1487,9 +1481,9 @@ def extract_text_from_file_detailed(file_path):
                     if not ocr_txt.strip() and PYTESSERACT_AVAILABLE:
                         try:
                             from PIL import ImageOps
-                            with Image.open(io.BytesIO(img_file.data)) as pdf_img:
-                                gray = ImageOps.autocontrast(pdf_img.convert('L'))
-                                ocr_txt = pytesseract.image_to_string(gray)
+                            pdf_img, _ = open_image_safe(img_file.data)
+                            gray = ImageOps.autocontrast(pdf_img.convert('L'))
+                            ocr_txt = pytesseract.image_to_string(gray)
                         except Exception:
                             ocr_txt = ""
                     if ocr_txt and ocr_txt.strip():
@@ -1520,31 +1514,39 @@ def extract_text_from_file_detailed(file_path):
             }
 
     elif ext in ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tiff', 'tif']:
-        # Validate image readability before OCR so corrupted uploads are never silently treated as blank
+        # Validate image readability before OCR while safely recovering minor JPEG/PNG trailing-EOI truncation
         try:
-            with Image.open(file_path) as check_im:
-                check_im.load()
+            decoded_img, decode_meta = open_image_safe(file_path)
+            result['image_decode'] = decode_meta
+            if decode_meta.get('recovered_truncated'):
+                logger.warning(
+                    "[ReportUpload] stage=image_validation_decode | ext=%s | size=%s | decoder=%s | warning=%s",
+                    ext,
+                    os.path.getsize(file_path) if os.path.exists(file_path) else 0,
+                    decode_meta.get('decoder'),
+                    decode_meta.get('warning'),
+                )
         except Exception as exc:
             return {
                 **result,
                 'error': True,
                 'error_code': 'CORRUPTED_IMAGE',
+                'processing_stage': 'image_validation_decode',
                 'message': f'This {ext.upper()} image appears corrupted or unreadable ({str(exc)[:100]}). Please re-save or choose another file.',
             }
 
         extracted_text = ""
         if RAPID_OCR_AVAILABLE:
-            opt_data = optimize_image_for_fast_ocr(file_path, max_dimension=1600)
+            opt_data = optimize_image_for_fast_ocr(decoded_img, max_dimension=1600)
             target = opt_data if opt_data else file_path
             extracted_text = _ocr_image_bytes_or_path(target)
 
         if not extracted_text.strip() and PYTESSERACT_AVAILABLE:
             try:
                 from PIL import ImageOps
-                with Image.open(file_path) as img:
-                    img = ImageOps.exif_transpose(img)
-                    gray = ImageOps.autocontrast(img.convert('L'))
-                    extracted_text = pytesseract.image_to_string(gray)
+                img = ImageOps.exif_transpose(decoded_img)
+                gray = ImageOps.autocontrast(img.convert('L'))
+                extracted_text = pytesseract.image_to_string(gray)
             except Exception:
                 extracted_text = ""
 

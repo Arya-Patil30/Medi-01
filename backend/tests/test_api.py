@@ -2118,6 +2118,134 @@ def test_gemini_vision_model_fallback_env_config_and_graceful_failures(monkeypat
     assert res_limit['status'] == 'rate_limited'
 
 
+def test_truncated_trailing_jpeg_recovery_and_upload_byte_integrity(client, monkeypatch, caplog):
+    """Covers trailing-EOI truncated X-ray JPEGs, byte-integrity checks, corrupt rejection, and structured logging."""
+    import io
+    import logging
+    from PIL import Image, ImageDraw
+    from services.gemini_vision_service import _prepare_image_payload
+
+    # Build a crisp realistic monochrome X-ray-style JPEG whose strict Pillow decode fails on trailing cut
+    base_im = _build_synthetic_xray('hand').resize((480, 480))
+    buf = io.BytesIO()
+    base_im.save(buf, format='JPEG', quality=92)
+    full_jpeg = buf.getvalue()
+    assert full_jpeg.endswith(b'\xff\xd9')
+
+    # Mock Gemini Vision call while exercising REAL _prepare_image_payload -> open_image_safe end-to-end
+    def _mock_gemini_with_real_prep(monkeypatch_obj, region, mod='xray'):
+        from services import gemini_vision_service
+        monkeypatch_obj.setenv('GEMINI_API_KEY', 'unit-test-key')
+        monkeypatch_obj.setattr(gemini_vision_service, '_check_and_record_rate_limit', lambda: True)
+
+        def _fake_post(_ep, _k, body, _t):
+            # Confirm real _prepare_image_payload generated valid non-empty base64 image data
+            b64_data = body['contents'][0]['parts'][1]['inline_data']['data']
+            assert len(b64_data) > 500
+            return _make_gemini_candidate_response(region=region, category=mod)
+
+        monkeypatch_obj.setattr(gemini_vision_service, '_call_gemini_generate_content', _fake_post)
+
+    # 1. Two JPG X-ray uploads missing trailing bytes (11 bytes & 63 bytes) must succeed end-to-end
+    for cut_bytes, fname, region in [
+        (11, 'xray_hand_cut11.jpg', 'hand'),
+        (63, 'xray_foot_cut63.jpg', 'foot'),
+    ]:
+        payload = full_jpeg[:-cut_bytes]
+        _mock_gemini_with_real_prep(monkeypatch, region, 'xray')
+        with caplog.at_level(logging.INFO):
+            res = client.post(
+                '/api/reports/upload',
+                data={
+                    'file': (io.BytesIO(payload), fname, 'image/jpeg'),
+                    'original_file_size': str(len(payload)),
+                    'upload_file_size': str(len(payload)),
+                    'original_mime_type': 'image/jpeg',
+                },
+                content_type='multipart/form-data',
+            )
+        assert res.status_code == 200, f'Expected HTTP 200 for {fname}, got {res.status_code}: {res.get_json()}'
+        rep = res.get_json()['report']
+        assert rep['bone_part'] == region
+        assert rep['file_info']['size_bytes'] == len(payload)
+        assert rep['file_info']['received_size_bytes'] == len(payload)
+        assert rep['file_info']['original_size_bytes'] == len(payload)
+        assert rep['file_info']['upload_size_verified'] is True
+
+    # 2. Genuine network/FormData truncation (received bytes != upload_file_size) must reject HTTP 400 + log telemetry
+    caplog.clear()
+    with caplog.at_level(logging.ERROR):
+        res_mismatch = client.post(
+            '/api/reports/upload',
+            data={
+                'file': (io.BytesIO(full_jpeg[:-100]), 'xray_partial.jpg', 'image/jpeg'),
+                'original_file_size': str(len(full_jpeg)),
+                'upload_file_size': str(len(full_jpeg)),
+                'original_mime_type': 'image/jpeg',
+            },
+            content_type='multipart/form-data',
+        )
+    assert res_mismatch.status_code == 400
+    err_json = res_mismatch.get_json()
+    assert err_json['error'] == 'UPLOAD_TRUNCATED'
+    assert f'expected {len(full_jpeg)} bytes' in err_json['message']
+    assert 'stage=file_save' in caplog.text
+    assert f'original_size={len(full_jpeg)}' in caplog.text
+    assert f'received_size={len(full_jpeg) - 100}' in caplog.text
+    assert 'mime_type=image/jpeg' in caplog.text
+    assert 'ext=.jpg' in caplog.text
+
+    # 3. Genuinely corrupt/garbage .jpg & truncated header must STILL fail HTTP 400 + structured diagnostic log
+    for bad_name, bad_bytes in [
+        ('corrupt_garbage.jpg', b'NOT_A_REAL_JPEG_CONTENT_AT_ALL'),
+        ('corrupt_header_only.jpg', full_jpeg[:120]),
+    ]:
+        caplog.clear()
+        with caplog.at_level(logging.ERROR):
+            res_bad = client.post(
+                '/api/reports/upload',
+                data={
+                    'file': (io.BytesIO(bad_bytes), bad_name, 'image/jpeg'),
+                    'original_file_size': str(len(bad_bytes)),
+                    'upload_file_size': str(len(bad_bytes)),
+                    'original_mime_type': 'image/jpeg',
+                },
+                content_type='multipart/form-data',
+            )
+        assert res_bad.status_code == 400
+        assert res_bad.get_json()['error'] == 'CORRUPTED_IMAGE'
+        assert 'stage=image_validation_decode' in caplog.text
+        assert f'received_size={len(bad_bytes)}' in caplog.text
+        assert 'mime_type=image/jpeg' in caplog.text
+        assert 'ext=.jpg' in caplog.text
+
+    # 4. MRI JPEG/PNG & WebP multi-format uploads work seamlessly with byte verification
+    _mock_gemini_with_real_prep(monkeypatch, 'brain', 'mri')
+    mri_im = Image.new('RGB', (280, 280), (22, 22, 22))
+    ImageDraw.Draw(mri_im).ellipse([(50, 50), (230, 230)], fill=(140, 140, 140))
+    for ext, fmt, mime in [('jpg', 'JPEG', 'image/jpeg'), ('png', 'PNG', 'image/png'), ('webp', 'WEBP', 'image/webp')]:
+        b = io.BytesIO()
+        mri_im.save(b, format=fmt)
+        raw_b = b.getvalue()
+        res_mri = client.post(
+            '/api/reports/upload',
+            data={
+                'file': (io.BytesIO(raw_b), f'brain_mri.{ext}', mime),
+                'modality': 'mri',
+                'original_file_size': str(len(raw_b)),
+                'upload_file_size': str(len(raw_b)),
+                'original_mime_type': mime,
+            },
+            content_type='multipart/form-data',
+        )
+        assert res_mri.status_code == 200
+        mri_rep = res_mri.get_json()['report']
+        assert mri_rep['modality'] == 'mri'
+        assert mri_rep['affected_organ'] == 'brain'
+        assert mri_rep['file_info']['received_size_bytes'] == len(raw_b)
+
+
+
 
 
 

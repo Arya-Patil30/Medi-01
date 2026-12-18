@@ -198,6 +198,11 @@ export default function UploadReport() {
 
         const formData = new FormData();
         formData.append('file', preparedFile, preparedFile.name);
+        formData.append('original_file_size', String(selectedFile.size || preparedFile.size));
+        formData.append('upload_file_size', String(preparedFile.size));
+        if (selectedFile.type || preparedFile.type) {
+          formData.append('original_mime_type', selectedFile.type || preparedFile.type);
+        }
         formData.append('title', reportTitle || preparedFile.name);
         formData.append('report_type', modality);
 

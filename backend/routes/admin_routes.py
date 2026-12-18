@@ -513,22 +513,68 @@ def upload_report_for_patient(current_user):
         file_path = f"admin_loaded_{scenario['filename']}"
 
     elif file:
+        import logging
         from services.radiology_service import (
             is_radiograph_image,
             interpret_medical_image_evidence,
             SUPPORTED_IMAGE_EXTENSIONS,
         )
         from services.ocr_service import extract_text_from_file_detailed
+        from services.image_utils import (
+            parse_optional_positive_int,
+            verify_uploaded_file_bytes,
+            log_upload_stage_event,
+        )
         import uuid
         filename = f"admin_loaded_patient_{patient_id}_{uuid.uuid4().hex[:8]}_{secure_filename(file.filename)}"
         full_path = os.path.join(current_app.config['UPLOAD_FOLDER'], filename)
         os.makedirs(current_app.config['UPLOAD_FOLDER'], exist_ok=True)
+        if hasattr(file, 'stream') and hasattr(file.stream, 'seek'):
+            try:
+                file.stream.seek(0)
+            except Exception:
+                pass
         file.save(full_path)
         file_path = filename
         filename_hint = f"{file.filename} {title or ''}".strip()
 
+        ext_dot = os.path.splitext(full_path or '')[1].lower()
+        upload_mime = (
+            request.form.get('original_mime_type')
+            or getattr(file, 'mimetype', None)
+            or 'unknown'
+        )
+        original_size = parse_optional_positive_int(request.form.get('original_file_size'))
+        expected_upload_size = parse_optional_positive_int(request.form.get('upload_file_size'))
+        size_ok, received_size, size_err = verify_uploaded_file_bytes(
+            full_path,
+            original_size=original_size,
+            expected_upload_size=expected_upload_size,
+            mime_type=upload_mime,
+            file_ext=ext_dot,
+            stage='admin_file_save',
+        )
+        if not size_ok:
+            try:
+                if os.path.exists(full_path):
+                    os.remove(full_path)
+            except Exception:
+                pass
+            return jsonify(size_err), 400
+
         ocr_detail = extract_text_from_file_detailed(full_path)
         if ocr_detail.get('error'):
+            log_upload_stage_event(
+                logging.ERROR,
+                ocr_detail.get('processing_stage') or 'admin_ocr_and_decode',
+                ocr_detail.get('message') or str(ocr_detail.get('error')),
+                original_size=original_size,
+                expected_upload_size=expected_upload_size,
+                received_size=received_size,
+                mime_type=upload_mime,
+                file_ext=ext_dot,
+                extra=f"error_code={ocr_detail.get('error_code')}",
+            )
             try:
                 if os.path.exists(full_path):
                     os.remove(full_path)
@@ -539,7 +585,6 @@ def upload_report_for_patient(current_user):
                 'message': ocr_detail.get('message') or ocr_detail.get('error'),
             }), 400
 
-        ext_dot = os.path.splitext(full_path or '')[1].lower()
         is_image_upload = ext_dot in SUPPORTED_IMAGE_EXTENSIONS
         if is_image_upload:
             vision_result = interpret_medical_image_evidence(full_path)

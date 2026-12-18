@@ -100,13 +100,35 @@ async function renderNormalizedJpeg(file, maxDimension = MAX_IMAGE_DIMENSION, qu
   }
 }
 
+function inferMimeTypeFromExtension(ext) {
+  switch ((ext || '').toLowerCase()) {
+    case 'pdf': return 'application/pdf';
+    case 'png': return 'image/png';
+    case 'jpg':
+    case 'jpeg': return 'image/jpeg';
+    case 'webp': return 'image/webp';
+    case 'bmp': return 'image/bmp';
+    case 'tif':
+    case 'tiff': return 'image/tiff';
+    default: return 'application/octet-stream';
+  }
+}
+
 async function cloneFileIntoMemory(file, fallbackName = 'medical_report') {
   const buffer = await file.arrayBuffer();
   if (!buffer || buffer.byteLength === 0) {
     throw new Error('The selected file appears empty or unavailable on this device. Please select a saved local copy.');
   }
-  return new File([buffer], file.name || fallbackName, {
-    type: file.type || 'application/octet-stream',
+  if (typeof file.size === 'number' && file.size > 0 && buffer.byteLength !== file.size) {
+    throw new Error(
+      `Only ${buffer.byteLength} of ${file.size} bytes could be read from this file. Please save a local copy and retry.`
+    );
+  }
+  const resolvedName = file.name || fallbackName;
+  const ext = getFileExtension(resolvedName);
+  const resolvedType = file.type || inferMimeTypeFromExtension(ext);
+  return new File([buffer], resolvedName, {
+    type: resolvedType,
     lastModified: file.lastModified || Date.now()
   });
 }

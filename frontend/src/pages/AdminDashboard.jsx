@@ -291,6 +291,11 @@ export default function AdminDashboard() {
         if (loadMode === 'file' && uploadFile) {
           const preparedUpload = await prepareReportFileForUpload(uploadFile);
           formData.append('file', preparedUpload, preparedUpload.name);
+          formData.append('original_file_size', String(uploadFile.size || preparedUpload.size));
+          formData.append('upload_file_size', String(preparedUpload.size));
+          if (uploadFile.type || preparedUpload.type) {
+            formData.append('original_mime_type', uploadFile.type || preparedUpload.type);
+          }
         } else if (loadMode === 'text') {
           formData.append('text', manualText);
         }

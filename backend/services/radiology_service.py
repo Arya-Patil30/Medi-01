@@ -9,6 +9,7 @@ uncertainty escalation when anatomical landmarks are ambiguous.
 import os
 from typing import Dict, Any, Optional, Tuple
 from PIL import Image, ImageOps
+from services.image_utils import open_image_safe
 
 
 SUPPORTED_IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tiff', '.tif'}
@@ -215,31 +216,27 @@ def interpret_medical_image_evidence(file_path: str) -> Dict[str, Any]:
 
 def open_thumbnail_rgb_safe(file_path: str, max_dim: int = 260) -> Tuple[Optional[Image.Image], Tuple[int, int]]:
     """
-    Safely opens an image, reads original pixel dimensions, applies EXIF orientation,
-    and returns a normalized RGB thumbnail without losing orientation cues.
+    Safely opens an image (with trailing-truncation recovery), reads original pixel
+    dimensions, applies EXIF orientation, and returns a normalized RGB thumbnail.
     """
-    with Image.open(file_path) as im:
-        orig_size = im.size
-        try:
-            exif = im.getexif()
-            orientation = exif.get(274, 1) if exif else 1
-        except Exception:
-            orientation = 1
-        try:
-            im.draft('RGB', (max_dim * 2, max_dim * 2))
-        except Exception:
-            pass
-        im.thumbnail((max_dim, max_dim), Image.Resampling.BILINEAR)
-        rgb = im.convert('RGB')
-        if orientation == 3:
-            rgb = rgb.rotate(180, expand=True)
-        elif orientation == 6:
-            rgb = rgb.rotate(270, expand=True)
-        elif orientation == 8:
-            rgb = rgb.rotate(90, expand=True)
-        elif orientation in (2, 4, 5, 7):
-            rgb = ImageOps.exif_transpose(rgb)
-        return rgb, orig_size
+    im, _ = open_image_safe(file_path)
+    orig_size = im.size
+    try:
+        exif = im.getexif()
+        orientation = exif.get(274, 1) if exif else 1
+    except Exception:
+        orientation = 1
+    im.thumbnail((max_dim, max_dim), Image.Resampling.BILINEAR)
+    rgb = im.convert('RGB')
+    if orientation == 3:
+        rgb = rgb.rotate(180, expand=True)
+    elif orientation == 6:
+        rgb = rgb.rotate(270, expand=True)
+    elif orientation == 8:
+        rgb = rgb.rotate(90, expand=True)
+    elif orientation in (2, 4, 5, 7):
+        rgb = ImageOps.exif_transpose(rgb)
+    return rgb, orig_size
 
 
 def _compute_rgb_stats(raw_bytes: bytes) -> Optional[Dict[str, float]]:
