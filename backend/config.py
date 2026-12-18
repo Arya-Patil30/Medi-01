@@ -37,4 +37,4 @@ class Config:
     FIREBASE_STORAGE_BUCKET = os.getenv('FIREBASE_STORAGE_BUCKET', None)
 
     # Server-side Vision AI Settings (never forwarded to client)
-    GEMINI_VISION_MODEL = os.getenv('GEMINI_VISION_MODEL', 'gemini-3.5-flash')
+    GEMINI_VISION_MODEL = os.getenv('GEMINI_VISION_MODEL', 'gemini-3-flash-preview')

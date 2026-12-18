@@ -24,11 +24,10 @@ from PIL import Image, ImageOps
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_GEMINI_VISION_MODEL = 'gemini-3.8-flash'
+DEFAULT_GEMINI_VISION_MODEL = 'gemini-3-flash-preview'
 FALLBACK_GEMINI_MODELS = [
-    'gemini-3.8-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-3.5-flash',
+    'gemini-3-flash-preview',
+    'gemini-3.1-flash-lite-preview',
 ]
 DEFAULT_TIMEOUT_SEC = 25.0
 DEFAULT_RPM_LIMIT = 30
@@ -506,6 +505,22 @@ def analyze_medical_image_with_gemini(file_path: str) -> Dict[str, Any]:
                     logger.warning(
                         "Gemini model %s returned HTTP %s; trying fallback model.",
                         m_name, code
+                    )
+                    continue
+                raise
+            except urllib.error.URLError as url_err:
+                if _is_transient_url_error(url_err) and idx < len(candidate_models) - 1:
+                    logger.warning(
+                        "Gemini model %s hit transient URLError; trying fallback model.",
+                        m_name
+                    )
+                    continue
+                raise
+            except (TimeoutError, socket.timeout, ConnectionError, http.client.HTTPException) as conn_err:
+                if idx < len(candidate_models) - 1:
+                    logger.warning(
+                        "Gemini model %s failed (%s); trying fallback model.",
+                        m_name, type(conn_err).__name__
                     )
                     continue
                 raise

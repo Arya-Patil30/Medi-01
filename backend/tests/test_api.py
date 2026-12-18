@@ -2059,9 +2059,26 @@ def test_gemini_vision_model_fallback_env_config_and_graceful_failures(monkeypat
     monkeypatch.setattr(gemini_vision_service.urllib.request, 'urlopen', _urlopen_404_then_ok)
     res_fb = gemini_vision_service.analyze_medical_image_with_gemini(img_path)
     assert res_fb['status'] == 'ok'
-    assert res_fb['model'] == 'gemini-3.5-flash-lite'
+    assert res_fb['model'] == 'gemini-3-flash-preview'
     assert res_fb['anatomical_region'] == 'foot'
     assert len(seen_endpoints) == 2
+
+    # 2b. TimeoutError on primary model also falls back to next configured model
+    seen_endpoints.clear()
+    gemini_vision_service._reset_rate_limiter_for_tests()
+
+    def _urlopen_timeout_then_ok(req, timeout=0):
+        seen_endpoints.append(req.full_url)
+        if 'gemini-3.8-flash' in req.full_url:
+            raise TimeoutError('Read timed out')
+        return _FakeUrlopenResponse(_make_gemini_candidate_response('hand'))
+
+    monkeypatch.setattr(gemini_vision_service.urllib.request, 'urlopen', _urlopen_timeout_then_ok)
+    res_to_fb = gemini_vision_service.analyze_medical_image_with_gemini(img_path)
+    assert res_to_fb['status'] == 'ok'
+    assert res_to_fb['model'] == 'gemini-3-flash-preview'
+    assert res_to_fb['anatomical_region'] == 'hand'
+    assert len(seen_endpoints) == 4  # 3 timeouts on primary + 1 success on fallback
 
     # 3. Permanent HTTP 401/403 authentication errors: no retries and NO fallback models
     for auth_code in (401, 403):
