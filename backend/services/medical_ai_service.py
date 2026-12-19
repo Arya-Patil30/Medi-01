@@ -1746,23 +1746,57 @@ def analyze_ecg(text: str, filename: str = "") -> Dict[str, Any]:
     }
 
 
+def _fmt_param_explanation_line(p, lang_code='en'):
+    val = p.get('raw_value') if p.get('value') is None else p.get('value')
+    unit = f" {p['unit']}" if p.get('unit') else ""
+    ref = p.get('reference_range')
+    ref_part = f" (Ref: {ref})" if ref and ref != 'Not Provided' else " (Ref: Not Provided)"
+    lbl = f" [Report Label: {p['report_label']}]" if p.get('report_label') else ""
+    meaning = (p.get('meaning') or {}).get(lang_code) or (p.get('meaning') or {}).get('en') or ''
+    guidance = (p.get('guidance') or {}).get(lang_code) or (p.get('guidance') or {}).get('en') or ''
+    reason = guidance or meaning
+    return f"• {p.get('name', 'Test')}: {val}{unit}{ref_part} — {p.get('status', 'Unknown')}{lbl}" + (f" → {reason}" if reason else "")
+
+
 def build_comprehensive_biomarker_explanation(
     affected_organ: str,
     condition_name: str,
     abnormal_parameters: List[Dict[str, Any]],
     all_parameters: List[Dict[str, Any]],
     specialist: str,
-    severity: str
+    severity: str,
+    important_points: Optional[List[str]] = None
 ) -> Tuple[Dict[str, str], Dict[str, Any], str]:
     """
-    Constructs an easy, thorough, multi-section clinical explanation (NOT a one-line string).
-    Breaks down bodily mechanisms with physical analogies, patient values vs safe ranges,
-    physical symptoms to monitor, wholesome local nutrition (foods to eat vs avoid),
-    daily lifestyle/hydration targets, and empowered questions to ask the doctor.
-    Supports English, Hindi, and Marathi.
+    Constructs clean plain-text multilingual clinical explanations covering EVERY extracted
+    parameter (Abnormal, Normal, and Verification Needed) plus important report notes.
     """
     total_count = len(all_parameters)
     abnormal_count = len(abnormal_parameters)
+    verification_parameters = [
+        p for p in (all_parameters or [])
+        if (p.get('needs_verification') or p.get('status') in ('Verification Needed', 'Uncertain'))
+        and p.get('status') not in ('High', 'Low', 'Abnormal', 'Positive', 'Reactive', 'Normal')
+    ]
+    normal_parameters = [
+        p for p in (all_parameters or [])
+        if p.get('status') == 'Normal' and not p.get('needs_verification')
+    ]
+    normal_findings = [
+        {
+            'name': p.get('name', ''),
+            'value': p.get('raw_value') if p.get('value') is None else p.get('value'),
+            'unit': p.get('unit', ''),
+            'reference': p.get('reference_range', 'Not Provided'),
+            'status': 'Normal',
+            'report_label': p.get('report_label'),
+            'what_it_does': (p.get('meaning') or {}).get('en', ''),
+            'why_normal': (p.get('guidance') or {}).get('en', ''),
+        }
+        for p in normal_parameters
+    ]
+    notes_list = [str(n).strip() for n in (important_points or []) if str(n).strip()]
+    notes_block_en = ("\n\nImportant Notes / Impressions in Report:\n" + "\n".join(f"• {n}" for n in notes_list)) if notes_list else ""
 
     # CASE 1: No biomarkers detected (e.g. image uploaded without OCR or blank text)
     if total_count == 0:
@@ -1842,42 +1876,43 @@ def build_comprehensive_biomarker_explanation(
         return simple_exp, comprehensive, ocr_status
 
     # CASE 2: No abnormal parameters, but verify if any items have unreadable/missing reference ranges
-    verification_parameters = [
-        p for p in (all_parameters or [])
-        if p.get('needs_verification') or p.get('status') in ('Verification Needed', 'Uncertain') or p.get('value') is None
-    ]
     if abnormal_count == 0 and verification_parameters:
         ocr_status = "verification_needed"
-        verif_bullets_en = "\n".join([
-            f"• {p['name']}: {p.get('raw_value') or 'Unreadable'} {p.get('unit', '')}".strip()
-            + (f" (Ref: {p['reference_range']})" if p.get('reference_range') and p.get('reference_range') != 'Not Provided' else " (Reference: Not Provided)")
-            + f" — {p.get('verification_reason') or 'Manual verification needed'}"
-            for p in verification_parameters
-        ])
+        verif_bullets_en = "\n".join([_fmt_param_explanation_line(p, 'en') for p in verification_parameters])
+        norm_bullets_en = "\n".join([_fmt_param_explanation_line(p, 'en') for p in normal_parameters])
+        norm_section_en = f"\n\nNormal Parameters ({len(normal_parameters)}):\n{norm_bullets_en}" if norm_bullets_en else ""
+        verif_bullets_hi = "\n".join([_fmt_param_explanation_line(p, 'hi') for p in verification_parameters])
+        verif_bullets_mr = "\n".join([_fmt_param_explanation_line(p, 'mr') for p in verification_parameters])
         overview_en = (
-            f"Extracted {total_count} test(s), of which {len(verification_parameters)} require manual verification because "
-            f"either the result value was unreadable or no reference range/status label was printed on the report:\n\n"
-            f"{verif_bullets_en}\n\n"
-            "No missing reference ranges or normal/abnormal labels were invented. Please check the original printed report or consult your physician."
+            f"Evaluated {total_count} test(s): {len(normal_parameters)} normal, 0 flagged abnormal, and {len(verification_parameters)} needing manual verification "
+            f"(either unreadable result or missing reference range/label):\n\n"
+            f"{verif_bullets_en}{norm_section_en}{notes_block_en}\n\n"
+            "No missing reference ranges or normal/abnormal labels were invented. Please verify against the original printed report."
         )
         overview_hi = (
-            f"रिपोर्ट से कुल {total_count} जांचें पढ़ी गईं, जिनमें से {len(verification_parameters)} में मान अस्पष्ट है या संदर्भ सीमा उपलब्ध नहीं है:\n\n"
-            f"{verif_bullets_en}\n\n"
+            f"रिपोर्ट से कुल {total_count} जांचें पढ़ी गईं: {len(normal_parameters)} सामान्य, 0 असामान्य, और {len(verification_parameters)} सत्यापन हेतु:\n\n"
+            f"{verif_bullets_hi}\n\n"
             "कृपया मूल रिपोर्ट से मान की पुष्टि करें या डॉक्टर से सलाह लें।"
         )
         overview_mr = (
-            f"अहवालातून एकूण {total_count} तपासण्या वाचल्या गेल्या, त्यापैकी {len(verification_parameters)} घटकांचे मूल्य अस्पष्ट आहे किंवा संदर्भ मर्यादा उपलब्ध नाही:\n\n"
-            f"{verif_bullets_en}\n\n"
+            f"अहवालातून एकूण {total_count} तपासण्या वाचल्या गेल्या: {len(normal_parameters)} सामान्य, 0 असामान्य, आणि {len(verification_parameters)} पडताळणीसाठी:\n\n"
+            f"{verif_bullets_mr}\n\n"
             "कृपया मूळ अहवालावरून खात्री करा किंवा डॉक्टरांचा सल्ला घ्या."
         )
+        what_en = f"{len(verification_parameters)} extracted row(s) lacked a readable value or printed reference range/label.\n{verif_bullets_en}"
+        if norm_bullets_en:
+            what_en += f"\n\nNormal Parameters ({len(normal_parameters)}):\n{norm_bullets_en}"
+        if notes_block_en:
+            what_en += notes_block_en
         simple_exp = {'en': overview_en, 'hi': overview_hi, 'mr': overview_mr}
         comprehensive = {
             'en': {
                 'status': 'verification_needed',
                 'overview': overview_en,
                 'organ_analogy': 'Extracted values and reference ranges must match your printed lab report before interpreting organ status.',
-                'what_happened': f"{len(verification_parameters)} extracted row(s) lacked a readable value or printed reference range/label.",
+                'what_happened': what_en,
                 'abnormal_findings': [],
+                'normal_findings': normal_findings,
                 'symptoms': ['Verify unreadable or missing-reference items directly on the printed report.'],
                 'foods_to_eat': ['Maintain balanced nutrition and consult your clinician before making dietary changes.'],
                 'foods_to_avoid': ['Do not alter prescribed medications without physician confirmation.'],
@@ -1888,8 +1923,9 @@ def build_comprehensive_biomarker_explanation(
                 'status': 'verification_needed',
                 'overview': overview_hi,
                 'organ_analogy': 'अंग की स्थिति का आकलन करने से पहले अस्पष्ट मान या संदर्भ सीमा की पुष्टि आवश्यक है।',
-                'what_happened': f"{len(verification_parameters)} जांचों में मान अस्पष्ट या संदर्भ सीमा अनुपस्थित पाई गई।",
+                'what_happened': f"{len(verification_parameters)} जांचों में मान अस्पष्ट या संदर्भ सीमा अनुपस्थित पाई गई।\n{verif_bullets_hi}",
                 'abnormal_findings': [],
+                'normal_findings': normal_findings,
                 'symptoms': ['मूल मुद्रित रिपोर्ट से मान का मिलान करें।'],
                 'foods_to_eat': ['डॉक्टर से परामर्श के बाद ही आहार या दवा में बदलाव करें।'],
                 'foods_to_avoid': ['बिना चिकित्सकीय सलाह के कोई दवा बंद न करें।'],
@@ -1900,8 +1936,9 @@ def build_comprehensive_biomarker_explanation(
                 'status': 'verification_needed',
                 'overview': overview_mr,
                 'organ_analogy': 'अवयवाचे विश्लेषण करण्यापूर्वी अस्पष्ट मूल्य किंवा संदर्भ मर्यादा तपासणे आवश्यक आहे.',
-                'what_happened': f"{len(verification_parameters)} घटकांचे मूल्य अस्पष्ट किंवा संदर्भ मर्यादा अपूर्ण आढळली.",
+                'what_happened': f"{len(verification_parameters)} घटकांचे मूल्य अस्पष्ट किंवा संदर्भ मर्यादा अपूर्ण आढळली.\n{verif_bullets_mr}",
                 'abnormal_findings': [],
+                'normal_findings': normal_findings,
                 'symptoms': ['मूळ छापील अहवालावरून या मूल्यांची खात्री करा.'],
                 'foods_to_eat': ['डॉक्टरांच्या सल्ल्याशिवाय आहारात मोठे बदल करू नका.'],
                 'foods_to_avoid': ['डॉक्टरांच्या सल्ल्याशिवाय कोणतीही औषधे बंद करू नका.'],
@@ -1914,20 +1951,23 @@ def build_comprehensive_biomarker_explanation(
     # CASE 2B: All parameters are verified normal
     if abnormal_count == 0:
         ocr_status = "success"
+        norm_lines_en = "\n".join([_fmt_param_explanation_line(p, 'en') for p in normal_parameters])
+        norm_lines_hi = "\n".join([_fmt_param_explanation_line(p, 'hi') for p in normal_parameters])
+        norm_lines_mr = "\n".join([_fmt_param_explanation_line(p, 'mr') for p in normal_parameters])
         overview_en = (
-            f"Great news! All {total_count} evaluated clinical biomarkers are within healthy, optimal physiological reference intervals.\n\n"
-            "Your organ systems are currently functioning in harmonious metabolic balance. To sustain this optimal health profile, "
-            "continue your balanced whole-foods nutrition, maintain daily hydration, and engage in regular physical activity."
+            f"All {total_count} evaluated clinical biomarkers are within reference intervals (0 abnormal, 0 needing verification):\n\n"
+            f"{norm_lines_en}{notes_block_en}\n\n"
+            "Continue balanced nutrition, regular hydration, and routine annual check-ups."
         )
         overview_hi = (
-            f"शुभ समाचार! जांच किए गए सभी {total_count} रक्त मापदंड पूरी तरह सामान्य और सुरक्षित सीमा के भीतर हैं।\n\n"
-            "आपके शरीर के सभी अंग स्वस्थ और संतुलित तरीके से काम कर रहे हैं। इस अच्छे स्वास्थ्य को बनाए रखने के लिए संतुलित आहार, "
-            "नियमित व्यायाम और पर्याप्त पानी का सेवन जारी रखें।"
+            f"जांच किए गए सभी {total_count} मापदंड सामान्य सीमा के भीतर हैं:\n\n"
+            f"{norm_lines_hi}\n\n"
+            "संतुलित आहार, नियमित व्यायाम और पर्याप्त पानी का सेवन जारी रखें।"
         )
         overview_mr = (
-            f"आनंदाची बातमी! तपासणी केलेले सर्व {total_count} घटक सुरक्षित आणि निरोगी मर्यादेत आहेत.\n\n"
-            "तुमचे सर्व अवयव अत्यंत सुस्थितीत कार्य करत आहेत. हे उत्तम आरोग्य टिकवून ठेवण्यासाठी सकस आहार, "
-            "नियमित व्यायाम आणि भरपूर पाण्याचे सेवन सुरू ठेवा."
+            f"तपासणी केलेले सर्व {total_count} घटक सुरक्षित आणि सामान्य मर्यादेत आहेत:\n\n"
+            f"{norm_lines_mr}\n\n"
+            "सकस आहार, नियमित व्यायाम आणि भरपूर पाण्याचे सेवन सुरू ठेवा."
         )
 
         simple_exp = {
@@ -1940,10 +1980,11 @@ def build_comprehensive_biomarker_explanation(
             'en': {
                 'status': 'optimal',
                 'overview': overview_en,
-                'organ_analogy': 'Your biological systems are operating like a well-tuned engine with optimal fluid and fuel regulation.',
-                'what_happened': f'All {total_count} biomarkers evaluated are within normal clinical intervals.',
+                'organ_analogy': 'Your biological systems are operating like a well-tuned engine with balanced blood chemistry.',
+                'what_happened': f'All {total_count} biomarkers evaluated are within normal intervals:\n{norm_lines_en}{notes_block_en}',
                 'abnormal_findings': [],
-                'symptoms': ['No pathological variances detected. Maintain general wellness and vitality.'],
+                'normal_findings': normal_findings,
+                'symptoms': ['No abnormal biomarkers detected. Maintain general wellness and routine follow-ups.'],
                 'foods_to_eat': [
                     'Fresh seasonal fruits (apples, papayas, citrus)',
                     'High-fiber vegetables and whole lentils/sprouts',
@@ -1971,8 +2012,9 @@ def build_comprehensive_biomarker_explanation(
                 'status': 'optimal',
                 'overview': overview_hi,
                 'organ_analogy': 'आपका शरीर एक अच्छी तरह से काम करने वाले सुचारु तंत्र की तरह पूरी तरह स्वस्थ है।',
-                'what_happened': f'जांच किए गए सभी {total_count} मापदंड सामान्य सीमा में हैं।',
+                'what_happened': f'जांच किए गए सभी {total_count} मापदंड सामान्य सीमा में हैं:\n{norm_lines_hi}',
                 'abnormal_findings': [],
+                'normal_findings': normal_findings,
                 'symptoms': ['कोई बीमारी का संकेत नहीं। ऊर्जा और ताजगी बनाए रखें।'],
                 'foods_to_eat': ['ताजे मौसमी फल', 'हरी पत्तेदार सब्जियां और दालें', 'बादाम और अखरोट', 'रोज 2.5-3 लीटर पानी'],
                 'foods_to_avoid': ['अधिक चीनी व कोल्ड ड्रिंक्स', 'तला-भुना खाना और जंक फूड', 'अत्यधिक नमक वाले स्नैक्स'],
@@ -1991,8 +2033,9 @@ def build_comprehensive_biomarker_explanation(
                 'status': 'optimal',
                 'overview': overview_mr,
                 'organ_analogy': 'तुमचे शरीर एका उत्तम व निरोगी यंत्रणेसारखे संतुलितपणे कार्य करत आहे.',
-                'what_happened': f'तपासणीतील सर्व {total_count} घटक सुरक्षित मर्यादेत आहेत.',
+                'what_happened': f'तपासणीतील सर्व {total_count} घटक सुरक्षित मर्यादेत आहेत:\n{norm_lines_mr}',
                 'abnormal_findings': [],
+                'normal_findings': normal_findings,
                 'symptoms': ['कोणताही दोष आढळलेला नाही. आरोग्य उत्तम आहे.'],
                 'foods_to_eat': ['ताजी फळे व पालेभाज्या', 'कडधान्ये व डाळी', 'बदाम आणि अक्रोड', 'दररोज २.५-३ लिटर पाणी'],
                 'foods_to_avoid': ['जास्त साखर व गोड पदार्थ', 'तळलेले व तेलकट अन्न', 'खारट पदार्थ व वेफर्स'],
@@ -2827,55 +2870,44 @@ def build_comprehensive_biomarker_explanation(
             'why_it_changed': p.get('guidance', {}).get('en', '')
         })
 
-    def _fmt_abn_bullet(p, range_lbl, lang_code):
-        v = p.get('raw_value') if p.get('value') is None else p.get('value')
-        u = f" {p['unit']}" if p.get('unit') else ""
-        ref = p.get('reference_range')
-        ref_part = f" ({range_lbl}: {ref})" if ref and ref != 'Not Provided' else ""
-        lbl_part = f" [Report label: {p['report_label']}]" if p.get('report_label') else ""
-        guidance = (p.get('guidance') or {}).get(lang_code) or (p.get('guidance') or {}).get('en') or ''
-        return f"• {p['name']}: {v}{u}{ref_part} — {p['status']}{lbl_part}" + (f" ({guidance})" if guidance else "")
+    abnormal_bullets_en = "\n".join([_fmt_param_explanation_line(p, "en") for p in abnormal_parameters])
+    abnormal_bullets_hi = "\n".join([_fmt_param_explanation_line(p, "hi") for p in abnormal_parameters])
+    abnormal_bullets_mr = "\n".join([_fmt_param_explanation_line(p, "mr") for p in abnormal_parameters])
 
-    abnormal_bullets_en = "\n".join([_fmt_abn_bullet(p, "Reference", "en") for p in abnormal_parameters])
-    abnormal_bullets_hi = "\n".join([_fmt_abn_bullet(p, "सामान्य सीमा", "hi") for p in abnormal_parameters])
-    abnormal_bullets_mr = "\n".join([_fmt_abn_bullet(p, "संदर्भ मर्यादा", "mr") for p in abnormal_parameters])
+    normal_bullets_en = "\n".join([_fmt_param_explanation_line(p, "en") for p in normal_parameters])
+    normal_bullets_hi = "\n".join([_fmt_param_explanation_line(p, "hi") for p in normal_parameters])
+    normal_bullets_mr = "\n".join([_fmt_param_explanation_line(p, "mr") for p in normal_parameters])
 
-    verif_notice_en = ""
-    if verification_parameters:
-        vnames = ", ".join(p.get('name', 'Unknown Test') for p in verification_parameters)
-        verif_notice_en = f"\n\nManual Verification Required ({len(verification_parameters)} item(s)): {vnames} had unreadable value(s) or missing reference ranges on the report."
+    verif_bullets_en = "\n".join([_fmt_param_explanation_line(p, "en") for p in verification_parameters])
+    verif_notice_en = f"\n\nManual Verification Needed ({len(verification_parameters)} item(s)):\n{verif_bullets_en}" if verification_parameters else ""
 
-    # Construct clear plain-language explanations grounded in extracted values
-    what_happened_en = "\n".join([
-        (p.get('guidance') or {}).get('en') or f"{p.get('name')} is flagged as {p.get('status')}."
-        for p in abnormal_parameters
-    ])
-    if verification_parameters:
-        what_happened_en += f"\n\nItems needing manual check: {', '.join(p.get('name', '') for p in verification_parameters)}."
+    normal_section_en = f"\n\nNormal Parameters ({len(normal_parameters)}):\n{normal_bullets_en}" if normal_parameters else ""
+    normal_section_hi = f"\n\nसामान्य मापदंड ({len(normal_parameters)}):\n{normal_bullets_hi}" if normal_parameters else ""
+    normal_section_mr = f"\n\nसामान्य घटक ({len(normal_parameters)}):\n{normal_bullets_mr}" if normal_parameters else ""
+
+    what_happened_en = f"Abnormal / Flagged Parameters ({len(abnormal_parameters)}):\n{abnormal_bullets_en}{normal_section_en}{verif_notice_en}{notes_block_en}"
+    what_happened_hi = f"असामान्य / चिह्नित मापदंड ({len(abnormal_parameters)}):\n{abnormal_bullets_hi}{normal_section_hi}"
+    what_happened_mr = f"मर्यादेबाहेरील / चिन्हांकित घटक ({len(abnormal_parameters)}):\n{abnormal_bullets_mr}{normal_section_mr}"
 
     full_narrative_en = (
-        f"CLINICAL SUMMARY: {condition_name}\n\n"
-        f"Extracted Abnormal / Flagged Results ({len(abnormal_parameters)}):\n"
-        f"{abnormal_bullets_en}"
-        f"{verif_notice_en}\n\n"
-        f"Primary Affected Body System: {organ_display['en']}\n\n"
+        f"CLINICAL SUMMARY ({total_count} Tests: {len(normal_parameters)} Normal, {len(abnormal_parameters)} Abnormal/Flagged, {len(verification_parameters)} Verification Needed): {condition_name}\n\n"
+        f"{what_happened_en}\n\n"
+        f"Primary Affected Body System: {organ_display['en']}\n"
         f"Specialist Recommendation: Consult a certified {specialist} to review these extracted laboratory results."
     )
 
     full_narrative_hi = (
-        f"स्वास्थ्य विश्लेषण सारांश: {condition_name}\n\n"
+        f"स्वास्थ्य विश्लेषण सारांश (कुल {total_count}: {len(normal_parameters)} सामान्य, {len(abnormal_parameters)} असामान्य): {condition_name}\n\n"
         f"मुख्य प्रभावित अंग: {organ_display['hi']}\n\n"
-        f"रिपोर्ट से प्राप्त असामान्य मापदंड:\n"
-        f"{abnormal_bullets_hi}\n\n"
-        f"विशेषज्ञ डॉक्टर की सलाह: कृपया आगे के मार्गदर्शन और उचित उपचार के लिए {specialist} से परामर्श अवश्य लें।"
+        f"{what_happened_hi}\n\n"
+        f"विशेषज्ञ डॉक्टर की सलाह: कृपया उचित मार्गदर्शन के लिए {specialist} से परामर्श लें।"
     )
 
     full_narrative_mr = (
-        f"आरोग्य विश्लेषण अहवाल: {condition_name}\n\n"
+        f"आरोग्य विश्लेषण अहवाल (एकूण {total_count}: {len(normal_parameters)} सामान्य, {len(abnormal_parameters)} असामान्य): {condition_name}\n\n"
         f"नेमका बाधित अवयव: {organ_display['mr']}\n\n"
-        f"अहवालातील मर्यादेबाहेरील / चिन्हांकित घटक:\n"
-        f"{abnormal_bullets_mr}\n\n"
-        f"डॉक्टरांचा सल्ला: कृपया पुढील योग्य उपचारांसाठी तज्ज्ञ {specialist} यांचा सल्ला घ्यावा."
+        f"{what_happened_mr}\n\n"
+        f"डॉक्टरांचा सल्ला: कृपया योग्य उपचारांसाठी {specialist} यांचा सल्ला घ्यावा."
     )
 
     simple_exp = {
@@ -2891,6 +2923,7 @@ def build_comprehensive_biomarker_explanation(
             'organ_analogy': organ_data['analogy']['en'],
             'what_happened': what_happened_en,
             'abnormal_findings': findings_list,
+            'normal_findings': normal_findings,
             'symptoms': organ_data['symptoms']['en'],
             'foods_to_eat': organ_data['foods_to_eat']['en'],
             'foods_to_avoid': organ_data['foods_to_avoid']['en'],
@@ -2901,8 +2934,9 @@ def build_comprehensive_biomarker_explanation(
             'status': 'action_recommended',
             'overview': full_narrative_hi,
             'organ_analogy': organ_data['analogy']['hi'],
-            'what_happened': organ_data['mechanism']['hi'],
+            'what_happened': what_happened_hi,
             'abnormal_findings': findings_list,
+            'normal_findings': normal_findings,
             'symptoms': organ_data['symptoms']['hi'],
             'foods_to_eat': organ_data['foods_to_eat']['hi'],
             'foods_to_avoid': organ_data['foods_to_avoid']['hi'],
@@ -2913,8 +2947,9 @@ def build_comprehensive_biomarker_explanation(
             'status': 'action_recommended',
             'overview': full_narrative_mr,
             'organ_analogy': organ_data['analogy']['mr'],
-            'what_happened': organ_data['mechanism']['mr'],
+            'what_happened': what_happened_mr,
             'abnormal_findings': findings_list,
+            'normal_findings': normal_findings,
             'symptoms': organ_data['symptoms']['mr'],
             'foods_to_eat': organ_data['foods_to_eat']['mr'],
             'foods_to_avoid': organ_data['foods_to_avoid']['mr'],
@@ -2928,9 +2963,10 @@ def build_comprehensive_biomarker_explanation(
 
 def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Analyzes Laboratory Blood Tests (CBC, Sugar, Lipids, LFT, KFT, Electrolytes, Thyroid, and custom biomarkers)."""
-    from services.ocr_service import MEDICAL_DICTIONARY, parse_medical_report_text
+    from services.ocr_service import MEDICAL_DICTIONARY, extract_important_report_points, parse_medical_report_text
 
     parameters, multilingual_summary = parse_medical_report_text(text, manual_data=manual_data)
+    important_points = extract_important_report_points(text)
 
     # If no numeric biomarkers matched, check if text holds qualitative clinical findings (e.g. Dengue/Typhoid Positive, Impression: UTI)
     if len(parameters) == 0 and text and text.strip():
@@ -2966,11 +3002,12 @@ def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict
         status = p.get('status', 'Verification Needed')
         organ = p.get('associated_organ', 'heart')
 
-        if p.get('needs_verification') or status in ('Verification Needed', 'Uncertain') or p.get('value') is None:
+        if status in ('High', 'Low', 'Abnormal', 'Positive', 'Reactive', 'Critical High', 'Critical Low'):
+            abnormal_parameters.append(p)
+        elif p.get('needs_verification') or status in ('Verification Needed', 'Uncertain'):
             verification_parameters.append(p)
 
-        if status in ('High', 'Low', 'Abnormal', 'Positive', 'Reactive'):
-            abnormal_parameters.append(p)
+        if status in ('High', 'Low', 'Abnormal', 'Positive', 'Reactive', 'Critical High', 'Critical Low'):
             weight = 2 if status in ['High', 'Low', 'Abnormal'] else 1
             if organ in organ_scores:
                 organ_scores[organ] += weight
@@ -3232,16 +3269,15 @@ def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict
         abnormal_parameters=abnormal_parameters,
         all_parameters=parameters,
         specialist=specialist,
-        severity=severity
+        severity=severity,
+        important_points=important_points,
     )
 
+    normal_count = max(0, len(parameters) - abnormal_count - verification_count)
     primary_finding = (
-        f"Evaluated {len(parameters)} lab test(s) ({abnormal_count} flagged High/Low/Abnormal, {verification_count} needing manual verification)."
-        if len(parameters) > 0 and verification_count > 0 else (
-            f"Evaluated {len(parameters)} biomarkers in {display_organ['en']}: {abnormal_count} parameter(s) outside standard physiological intervals."
-            if len(parameters) > 0 else
-            "Document uploaded successfully; select an imaging modality / bone region or enter numeric test values in Quick Entry."
-        )
+        f"Evaluated {len(parameters)} lab test(s): {normal_count} Normal, {abnormal_count} Abnormal/Flagged (High/Low/Abnormal), and {verification_count} needing manual verification."
+        if len(parameters) > 0 else
+        "Document uploaded successfully; select an imaging modality / bone region or enter numeric test values in Quick Entry."
     )
 
     return {
@@ -3257,6 +3293,13 @@ def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict
         'comprehensive_explanation': comprehensive_explanation,
         'parameters': parameters,
         'verification_items': verification_parameters,
+        'important_points': important_points,
+        'counts': {
+            'total': len(parameters),
+            'normal': normal_count,
+            'abnormal': abnormal_count,
+            'verification_needed': verification_count,
+        },
         'multilingual_summary': multilingual_summary,
         'specialist_recommended': specialist,
         'specialist_qualification': qualification,
@@ -3429,8 +3472,26 @@ def process_medical_report(
     result['suggested_doctors'] = rec_payload.get('doctors', [])
 
     # Clear separation of extracted report evidence vs AI interpretation + explicit clinical safety disclosure
+    from services.ocr_service import extract_important_report_points
     extracted_meta = extract_clinical_metadata(text)
     impression_line = _extract_impression_line(text)
+    text_important_points = extract_important_report_points(text)
+    combined_important_points = []
+    seen_pts_ci = set()
+    for pt in (
+        list(result.get('important_points') or [])
+        + list((vision_result or {}).get('report_important_points') or [])
+        + text_important_points
+        + ([impression_line] if impression_line else [])
+    ):
+        clean_pt = str(pt or '').strip()
+        if clean_pt and clean_pt.lower() not in seen_pts_ci:
+            seen_pts_ci.add(clean_pt.lower())
+            combined_important_points.append(clean_pt)
+    all_params = result.get('parameters') or []
+    abn_cnt = sum(1 for p in all_params if p.get('status') in ('High', 'Low', 'Abnormal', 'Positive', 'Reactive', 'Critical High', 'Critical Low'))
+    verif_cnt = sum(1 for p in all_params if (p.get('needs_verification') or p.get('status') in ('Verification Needed', 'Uncertain')) and p.get('status') not in ('High', 'Low', 'Abnormal', 'Positive', 'Reactive', 'Critical High', 'Critical Low', 'Normal'))
+    norm_cnt = sum(1 for p in all_params if p.get('status') == 'Normal' and not p.get('needs_verification'))
     sev_low = (result.get('severity') or '').lower()
     is_uncertain = ('verification' in sev_low) or (result.get('validation', {}).get('status') in ('failed_blocked', 'passed_with_warnings'))
     result['request_analysis_id'] = request_analysis_id
@@ -3449,6 +3510,13 @@ def process_medical_report(
     result['extracted_report_data'] = {
         'metadata': extracted_meta,
         'impressions_in_report': [impression_line] if impression_line else [],
+        'important_points': combined_important_points,
+        'counts': {
+            'total': len(all_params),
+            'normal': norm_cnt,
+            'abnormal': abn_cnt,
+            'verification_needed': verif_cnt,
+        },
         'measurements': [
             {
                 'name': p.get('name'),
@@ -3473,14 +3541,14 @@ def process_medical_report(
                 'reason': p.get('verification_reason'),
             }
             for p in (result.get('parameters') or [])
-            if p.get('needs_verification') or p.get('status') in ('Verification Needed', 'Uncertain') or p.get('value') is None
+            if p.get('needs_verification') or p.get('status') in ('Verification Needed', 'Uncertain')
         ],
         'has_original_text': bool(text and text.strip()),
     }
     lab_uncertain_msgs = [
         f"{p.get('name')}: {p.get('verification_reason')}"
         for p in (result.get('parameters') or [])
-        if (p.get('needs_verification') or p.get('value') is None) and p.get('verification_reason')
+        if (p.get('needs_verification') or p.get('status') in ('Verification Needed', 'Uncertain')) and p.get('verification_reason')
     ]
     is_uncertain = bool(is_uncertain or lab_uncertain_msgs)
     result['ai_interpretation'] = {

@@ -1571,10 +1571,10 @@ def extract_text_from_file(file_path):
 
 
 _LAB_UNIT_PATTERN = (
-    r'(?:mg/dl|g/dl|gms%|gm%|gm/dl|u/l|iu/l|ng/ml|pg/ml|mcg/dl|ug/dl|uiu/ml|miu/l|'
-    r'mmol/l|umol/l|µmol/l|mg/l|meq/l|lakhs?/cu\s*mm|cells/cumm|/cu\s*mm|/cumm|'
-    r'x?10\^[39]/(?:ul|µl|cumm|mm3|l)|x?10\*[39]/(?:ul|µl|cumm|mm3|l)|k/ul|mill/cumm|million/mcl|ml/min(?:/1\.73\s*m2)?|'
-    r'/hpf|mm/hr|ratio|fl|pg|seconds|sec|%)'
+    r'(?:mg/dl|g/dl|gms%|gm%|gm/100\s*ml|gm/dl|u/l|iu/l|u/ml|iu/ml|ng/ml|pg/ml|ng/dl|ug/ml|mcg/dl|ug/dl|uiu/ml|miu/l|miu/ml|uu/ml|'
+    r'mmol/l|umol/l|µmol/l|pmol/l|nmol/l|mg/l|meq/l|lakhs?/cu\s*mm|cells/cumm|cells/ul|/cu\s*mm|/cumm|/ul|'
+    r'x?10\^[39]/(?:ul|µl|cumm|mm3|l)|x?10\*[39]/(?:ul|µl|cumm|mm3|l)|th/mm3|thou/ul|thou/mm3|mill/mm3|k/mm3|k/ul|k/cumm|'
+    r'mill/cumm|million/mcl|ml/min(?:/1\.73\s*m2)?|/hpf|mm/hr|ratio|fl|pg|seconds|sec|%)'
 )
 
 _CLINICAL_DOCUMENT_CUES = (
@@ -1604,7 +1604,7 @@ def _extract_line_status_label(line_text):
         return None, None
 
     cleaned = line_text
-    # Remove column headers / boilerplate & biomarker-name words so they never masquerade as a result label
+    # Remove column headers, reference-legend phrases, & biomarker-name words so they never masquerade as a row's result label
     header_patterns = [
         r'\bnormal\s+range\b',
         r'\bnormal\s+value[s]?\b',
@@ -1612,6 +1612,12 @@ def _extract_line_status_label(line_text):
         r'\breference\s+(?:range|interval|values?)\b',
         r'\bref\.?\s*(?:range|interval)\b',
         r'\bnormal\s+limits?\b',
+        r'\(\s*normal\s*[:=\-][^)]*\)',
+        r'\b(?:normal|desirable|optimal|reference|ref)\s*[:=\-]\s*(?:<=|>=|<|>|≤|≥|upto|up\s*to|\d)',
+        r'\b(?:normal|desirable|optimal)\s+(?:upto|up\s*to|<=|>=|<|>|≤|≥|is|are|below|above|under|between)\b',
+        r'\b(?:low|high|moderate|borderline|desirable|optimal)\s+risk\b',
+        r'\b(?:low|borderline|high|desirable|optimal)\s*[:=]\s*(?:<=|>=|<|>|≤|≥)?\s*\d+(?:\.\d+)?\s*(?:[-–—~]|to)\s*\d+',
+        r'\b(?:borderline\s+high|desirable)\s*[:=]?\s*(?:<|<=|>|>=)?\s*\d+',
         r'\bstatus\s*:\s*final\b',
         r'\breport\s+status\b',
         r'\bc[- ]?reactive\s+protein\b',
@@ -1620,6 +1626,7 @@ def _extract_line_status_label(line_text):
         r'\blow[- ]?density\s+lipoprotein\b',
         r'\bvery[- ]?low[- ]?density\b',
         r'\bnormal\s+saline\b',
+        r'\breport\s+note\s*:',
     ]
     for hpat in header_patterns:
         cleaned = re.sub(hpat, ' ', cleaned, flags=re.IGNORECASE)
@@ -1632,11 +1639,11 @@ def _extract_line_status_label(line_text):
     label_specs = [
         ('High', r'\b(?:critically?\s+high|critical\s+high|very\s+high|borderline\s+high|high|elevated|raised)\b'),
         ('Low', r'\b(?:critically?\s+low|critical\s+low|very\s+low|borderline\s+low|low|decreased|reduced|deficient|insufficient)\b'),
-        ('Abnormal', r'\b(?:abnormal|out\s+of\s+range|deranged|flagged)\b'),
+        ('Abnormal', r'\b(?:abnormal|out\s+of\s+range|deranged|flagged|trace|present)\b'),
         ('High', r'(?:\(\s*h\s*\)|\[\s*h\s*\]|↑)'),
         ('Low', r'(?:\(\s*l\s*\)|\[\s*l\s*\]|↓)'),
         ('Abnormal', r'(?:\(\s*a\s*\)|\[\s*a\s*\])'),
-        ('Normal', r'\b(?:within\s+normal\s+limits|within\s+reference(?:\s+range)?|normal|negative|non[- ]?reactive)\b'),
+        ('Normal', r'\b(?:within\s+normal\s+limits|within\s+reference(?:\s+range)?|normal|negative|non[- ]?reactive|absent|nil)\b'),
         ('Normal', r'(?:\(\s*n\s*\)|\[\s*n\s*\])'),
         ('Abnormal', r'\b(?:positive|reactive)\b'),
     ]
@@ -1646,10 +1653,10 @@ def _extract_line_status_label(line_text):
         if m:
             return canonical, m.group(0).strip()
 
-    # Check standalone single-letter tabular status flag (e.g., "142  H  mg/dL" or "68 mg/dL L")
-    single_m = re.search(r'(?:^|[\s|/])([HLA])(?=$|[\s.,;:|/])', scrubbed_units)
+    # Check standalone uppercase single-letter tabular status flag ONLY (e.g., "142  H  mg/dL" or "68 mg/dL L")
+    single_m = re.search(r'(?:^|[\s|])([HLA])(?=$|[\s.,;:|])', scrubbed_units)
     if single_m:
-        letter = single_m.group(1).upper()
+        letter = single_m.group(1)
         letter_map = {'H': ('High', 'H'), 'L': ('Low', 'L'), 'A': ('Abnormal', 'A')}
         if letter in letter_map:
             return letter_map[letter]
@@ -1894,6 +1901,92 @@ def _evaluate_biomarker_status(
     }
 
 
+_COMMON_DYNAMIC_TEST_MEANINGS = {
+    'ferritin': (
+        'Measures the body’s stored iron reserve inside cells.',
+        'यह शरीर में संचित आयरन (लौह तत्व) के भंडार को मापता है।',
+        'हे शरीरातील साठवलेल्या लोहाच्या (आयर्न) प्रमाणाचे मोजमाप करते.',
+    ),
+    'iron': (
+        'Measures circulating iron in serum available for hemoglobin synthesis.',
+        'रक्त में उपलब्ध आयरन की मात्रा को दर्शाता है जो हीमोग्लोबिन बनाने के लिए आवश्यक है।',
+        'रक्तातील हिमोग्लोबिन निर्मितीसाठी उपलब्ध लोहाचे प्रमाण दाखवते.',
+    ),
+    'tibc': (
+        'Measures total blood capacity to bind and transport iron via transferrin.',
+        'रक्त में आयरन को बांधने और ले जाने की क्षमता (ट्रांसफ़रिन) को मापता है।',
+        'रक्तातील लोह वाहून नेण्याची क्षमता (ट्रान्सफरिन) दर्शवते.',
+    ),
+    'cortisol': (
+        'Adrenal steroid hormone regulating stress response, blood pressure, and morning energy.',
+        'अधिवृक्क ग्रंथि से निकलने वाला हार्मोन जो तनाव, रक्तचाप और चयापचय को नियंत्रित करता है।',
+        'ताणतणाव, रक्तदाब आणि चयापचय नियंत्रित करणारे महत्त्वाचे हार्मोन.',
+    ),
+    'folate': (
+        'Essential B-vitamin required for red blood cell formation, DNA synthesis, and nerve health.',
+        'लाल रक्त कोशिकाओं और डीएनए निर्माण के लिए आवश्यक विटामिन B9 (फोलेट)।',
+        'लाल रक्तपेशी आणि डीएनए तयार करण्यासाठी आवश्यक असलेले जीवनसत्त्व (व्हिटॅमिन B9).',
+    ),
+    'magnesium': (
+        'Essential electrolyte supporting nerve conduction, muscle relaxation, and cardiac rhythm.',
+        'नसों, मांसपेशियों और हृदय की लय के लिए आवश्यक प्रमुख खनिज (मैग्नीशियम)।',
+        'स्नायू, मज्जातंतू आणि हृदयाच्या नियमित ठोक्यांसाठी आवश्यक खनिज.',
+    ),
+    'zinc': (
+        'Trace mineral critical for immune defense, wound healing, and enzymatic activity.',
+        'रोग प्रतिरोधक क्षमता और घाव भरने के लिए आवश्यक सूक्ष्म खनिज (जिंक)।',
+        'रोगप्रतिकारक शक्ती आणि जखमा भरण्यासाठी आवश्यक सूक्ष्म खनिज.',
+    ),
+    'psa': (
+        'Prostate-specific antigen enzyme screened for benign prostate enlargement or inflammation.',
+        'प्रोस्टेट ग्रंथि के स्वास्थ्य, सूजन या वृद्धि की जांच के लिए परीक्षण।',
+        'प्रोस्टेट ग्रंथीच्या आरोग्याची व सूज/वाढीची तपासणी.',
+    ),
+    'prolactin': (
+        'Pituitary hormone involved in reproductive regulation and endocrine balance.',
+        'पिट्यूटरी ग्रंथि द्वारा निर्मित हार्मोन जो प्रजनन और हार्मोन संतुलन से जुड़ा है।',
+        'प्रजनन व हार्मोनल संतुलनाशी संबंधित पिट्यूटरी ग्रंथीचे हार्मोन.',
+    ),
+    'widal': (
+        'Serological screening test checking antibodies associated with typhoid fever.',
+        'टाइफाइड बुखार से जुड़े एंटीबॉडी की जांच करने वाला परीक्षण।',
+        'टायफॉईड तापाशी संबंधित अँटीबॉडी तपासणारी चाचणी.',
+    ),
+    'dengue': (
+        'Rapid antigen/antibody test screening for dengue viral infection.',
+        'डेंगू वायरल संक्रमण की पहचान के लिए की जाने वाली जांच।',
+        'डेंग्यू विषाणूच्या संसर्गाची तपासणी करणारी चाचणी.',
+    ),
+    'malaria': (
+        'Parasite antigen/smear screening for malaria infection.',
+        'मलेरिया परजीवी संक्रमण की पहचान के लिए जांच।',
+        'मलेरिया परजीवी संसर्गाची तपासणी.',
+    ),
+    'albumin': (
+        'Evaluates protein concentration; excess urine albumin can indicate kidney filtration stress.',
+        'प्रोटीन के स्तर को दर्शाता है; मूत्र में एल्ब्यूमिन बढ़ना किडनी पर दबाव का संकेत हो सकता है।',
+        'प्रथिनांचे प्रमाण दाखवते; लघवीमध्ये अल्ब्युमिन आढळल्यास मूत्रपिंडाच्या गाळण प्रक्रियेची तपासणी आवश्यक असते.',
+    ),
+    'pus': (
+        'Microscopic white cell count in urine/fluid used to check for urinary or local infection.',
+        'संक्रमण (विशेषकर मूत्र मार्ग संक्रमण/UTI) की जांच के लिए श्वेत कोशिकाओं की संख्या।',
+        'संसर्गाची (विशेषतः मूत्रमार्ग संसर्ग/UTI) तपासणी करण्यासाठी पांढऱ्या पेशींची मोजणी.',
+    ),
+}
+
+
+def _resolve_dynamic_meaning(display_name):
+    low = (display_name or '').lower()
+    for kw, msgs in _COMMON_DYNAMIC_TEST_MEANINGS.items():
+        if kw in low:
+            return {'en': msgs[0], 'hi': msgs[1], 'mr': msgs[2]}
+    return {
+        'en': f'Measures {display_name} levels reported in your laboratory investigation panel.',
+        'hi': f'यह आपकी लैब जांच में {display_name} के स्तर को मापता है।',
+        'mr': f'ही तपासणी तुमच्या अहवालातील {display_name} चे प्रमाण मोजते.',
+    }
+
+
 def _build_dynamic_param_entry(
     key,
     display_name,
@@ -1925,40 +2018,42 @@ def _build_dynamic_param_entry(
     val_txt = f"{val:g} {unit_disp}".strip() if val is not None else (raw_unreadable or 'Unreadable')
 
     if status == 'Normal':
-        advice_en = (
-            f"Marked NORMAL on the original report ({val_txt})."
-            if eval_res['label_source'] == 'report_printed'
-            else f"Value {val_txt} is within the report reference range ({ref_str})."
-        )
-        advice_hi = 'रिपोर्ट के अनुसार यह मान सामान्य सीमा में है।'
-        advice_mr = 'अहवालानुसार हे मूल्य सामान्य मर्यादेत आहे.'
+        if eval_res['label_source'] == 'report_printed' and ref_str != 'Not Provided':
+            advice_en = f"{display_name} is {val_txt}, which lies within the report's reference range ({ref_str}) and is explicitly marked NORMAL."
+        elif eval_res['label_source'] == 'report_printed':
+            advice_en = f"{display_name} is {val_txt} and is explicitly marked NORMAL on the original report."
+        else:
+            advice_en = f"{display_name} is {val_txt}, which is safely inside the report reference interval ({ref_str})."
+        advice_hi = f"{display_name} ({val_txt}) रिपोर्ट की सामान्य सीमा ({ref_str}) के भीतर सुरक्षित है।"
+        advice_mr = f"{display_name} ({val_txt}) अहवालातील सामान्य मर्यादेत ({ref_str}) सुरक्षित आहे."
     elif status == 'Low':
         if ref_str != 'Not Provided':
-            advice_en = f"{display_name} ({val_txt}) is marked LOW relative to reference range ({ref_str}); clinical review recommended."
+            advice_en = f"{display_name} ({val_txt}) is below the expected reference threshold ({ref_str}); flagged LOW. Clinical correlation recommended."
         else:
-            advice_en = f"{display_name} ({val_txt}) is marked LOW on the report; clinical review recommended."
-        advice_hi = f"{display_name} कम (LOW) पाया गया है; डॉक्टर से परामर्श लें।"
-        advice_mr = f"{display_name} कमी (LOW) आढळले आहे; डॉक्टरांचा सल्ला घ्या."
+            advice_en = f"{display_name} ({val_txt}) is explicitly flagged LOW on the original report; clinical review recommended."
+        advice_hi = f"{display_name} ({val_txt}) सामान्य सीमा ({ref_str}) से कम (LOW) है; डॉक्टर से परामर्श लें।"
+        advice_mr = f"{display_name} ({val_txt}) संदर्भ मर्यादेपेक्षा ({ref_str}) कमी (LOW) आहे; डॉक्टरांचा सल्ला घ्या."
     elif status == 'High':
         if ref_str != 'Not Provided':
-            advice_en = f"{display_name} ({val_txt}) is marked HIGH relative to reference range ({ref_str}); physician correlation advised."
+            advice_en = f"{display_name} ({val_txt}) exceeds the report upper limit ({ref_str}); flagged HIGH. Physician evaluation advised."
         else:
-            advice_en = f"{display_name} ({val_txt}) is marked HIGH on the report; physician correlation advised."
-        advice_hi = f"{display_name} अधिक (HIGH) पाया गया है; डॉक्टर से परामर्श लें।"
-        advice_mr = f"{display_name} जास्त (HIGH) आढळले आहे; डॉक्टरांचा सल्ला घ्या."
+            advice_en = f"{display_name} ({val_txt}) is explicitly flagged HIGH on the original report; physician correlation advised."
+        advice_hi = f"{display_name} ({val_txt}) सामान्य सीमा ({ref_str}) से अधिक (HIGH) है; डॉक्टर से परामर्श लें।"
+        advice_mr = f"{display_name} ({val_txt}) संदर्भ मर्यादेपेक्षा ({ref_str}) जास्त (HIGH) आहे; डॉक्टरांचा सल्ला घ्या."
     elif status in ('Abnormal', 'Positive', 'Reactive'):
         label_note = raw_label or status.upper()
         if ref_str != 'Not Provided':
-            advice_en = f"{display_name} ({val_txt}) is marked {label_note} on the report (Ref: {ref_str}); discuss with your clinician."
+            advice_en = f"{display_name} ({val_txt}) is marked {label_note} on the report (Ref: {ref_str}); clinical review recommended."
         else:
-            advice_en = f"{display_name} ({val_txt}) is marked {label_note} on the original report; discuss with your clinician."
-        advice_hi = f"{display_name} रिपोर्ट में असामान्य ({label_note}) चिह्नित है; डॉक्टर से परामर्श लें।"
-        advice_mr = f"{display_name} मूळ अहवालात असामान्य ({label_note}) दर्शवले आहे; डॉक्टरांचा सल्ला घ्या."
+            advice_en = f"{display_name} ({val_txt}) is marked {label_note} on the original report; discuss this finding with your doctor."
+        advice_hi = f"{display_name} ({val_txt}) रिपोर्ट में {label_note} (असामान्य) चिह्नित है; डॉक्टर से परामर्श लें।"
+        advice_mr = f"{display_name} ({val_txt}) मूळ अहवालात {label_note} (असामान्य) दर्शवले आहे; डॉक्टरांचा सल्ला घ्या."
     else:
         advice_en = eval_res['verification_reason'] or f"{display_name} ({val_txt}) requires manual verification against the original report."
         advice_hi = f"{display_name} का मान या संदर्भ सीमा स्पष्ट नहीं है; कृपया मूल रिपोर्ट देखकर सत्यापित करें।"
         advice_mr = f"{display_name} चे मूल्य किंवा संदर्भ मर्यादा अस्पष्ट आहे; कृपया मूळ अहवालावरून खात्री करा."
 
+    meaning_dict = _resolve_dynamic_meaning(display_name)
     return {
         'key': key,
         'name': display_name,
@@ -1977,11 +2072,7 @@ def _build_dynamic_param_entry(
         'label_source': eval_res['label_source'],
         'needs_verification': eval_res['needs_verification'],
         'verification_reason': eval_res['verification_reason'],
-        'meaning': {
-            'en': f'Extracted laboratory test: {display_name}.',
-            'hi': f'रिपोर्ट से प्राप्त परीक्षण: {display_name}।',
-            'mr': f'अहवालातून मिळालेली तपासणी: {display_name}.'
-        },
+        'meaning': meaning_dict,
         'guidance': {
             'en': advice_en,
             'hi': advice_hi,
@@ -2177,6 +2268,10 @@ def parse_medical_report_text(raw_text, manual_data=None):
                         alias_pos = scrubbed.find(matched_alias)
                         after_alias_raw = scrubbed[alias_pos + len(matched_alias):] if alias_pos >= 0 else scrubbed
 
+                    # Guard Vitamin D2/D3 and Vitamin B12 subtype digits so "3" or "12" is never parsed as result value
+                    if param_key in ('vitamin_d', 'vitamin_b12'):
+                        after_alias_raw = re.sub(r'^(?:25-?oh|3|2|12)\b\s*', '', after_alias_raw)
+
                     unreadable_tok = _extract_unreadable_value_token(after_alias_raw)
 
                     # Remove leading label/prefix words before matching numeric result, WITHOUT discarding exp_stat
@@ -2186,30 +2281,39 @@ def parse_medical_report_text(raw_text, manual_data=None):
 
                     num_match = None if unreadable_tok else re.search(r'([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:[\.,][0-9]+)?)', after_alias)
 
-                    # Check next line only if neither numeric result nor unreadable token was found on same line
+                    # Check next 1-2 lines if method subtitle sits between test name and result value
                     combined_line = line
                     combined_line_lower = l_lower
+                    matched_line_offset = 0
                     if not num_match and not unreadable_tok and i + 1 < len(lines):
-                        next_line_raw = lines[i + 1]
-                        next_line = next_line_raw.lower()
-                        # Do not cross into a completely different known test row on the next line
-                        looks_like_new_test = bool(re.match(r'^[a-z][a-z\s()/.-]{3,}[:=]', next_line))
-                        if not looks_like_new_test:
-                            combined_line = f"{line} {next_line_raw}"
-                            combined_line_lower = f"{l_lower} {next_line}"
+                        for offset in (1, 2):
+                            if i + offset >= len(lines):
+                                break
+                            cand_raw = lines[i + offset]
+                            cand_low = cand_raw.lower()
+                            if re.match(r'^[a-z][a-z\s()/.-]{3,}[:=]', cand_low):
+                                break
+                            # Allow stepping past a pure method/specimen line like "(SLS Method)" on offset==1
+                            if offset == 1 and not re.search(r'\d', cand_low) and ':' not in cand_low and (cand_low.startswith('(') or any(kw in cand_low for kw in ('method', 'specimen', 'sample', 'serum', 'plasma', 'edta', 'clia', 'elisa', 'photometry', 'calculated'))):
+                                continue
+                            combined_line = f"{line} {cand_raw}"
+                            combined_line_lower = f"{l_lower} {cand_low}"
                             if not exp_stat:
-                                exp_stat, exp_raw_lbl = _extract_line_status_label(next_line_raw)
+                                exp_stat, exp_raw_lbl = _extract_line_status_label(cand_raw)
                             if extracted_lo is None and extracted_hi is None:
-                                extracted_lo, extracted_hi, next_u, printed_ref_disp = _extract_line_reference_details(next_line_raw)
+                                extracted_lo, extracted_hi, next_u, printed_ref_disp = _extract_line_reference_details(cand_raw)
                                 if not printed_unit and next_u:
                                     printed_unit = next_u
-                            next_scrubbed = re.sub(r'\(?\s*(?:ref|reference|normal|biological)?\.?\s*(?:range|interval)?[:.]?\s*\d+(?:[\.,]\d+)?\s*[-–—~to/]+\s*\d+(?:[\.,]\d+)?\s*\)?', ' ', next_line)
-                            next_scrubbed = re.sub(r'\b\d+(?:[\.,]\d+)?\s*[-–—~to/]+\s*\d+(?:[\.,]\d+)?\b', ' ', next_scrubbed)
-                            next_scrubbed = re.sub(r'[<>=≤≥]\s*\d+(?:[\.,]\d+)?', ' ', next_scrubbed)
-                            next_scrubbed = re.sub(r'\(\s*(?:25-?oh|2\s*hrs?|plasma)\s*\)', ' ', next_scrubbed)
-                            unreadable_tok = _extract_unreadable_value_token(next_scrubbed)
+                            cand_scrubbed = re.sub(r'\(?\s*(?:ref|reference|normal|biological)?\.?\s*(?:range|interval)?[:.]?\s*\d+(?:[\.,]\d+)?\s*[-–—~to/]+\s*\d+(?:[\.,]\d+)?\s*\)?', ' ', cand_low)
+                            cand_scrubbed = re.sub(r'\b\d+(?:[\.,]\d+)?\s*[-–—~to/]+\s*\d+(?:[\.,]\d+)?\b', ' ', cand_scrubbed)
+                            cand_scrubbed = re.sub(r'[<>=≤≥]\s*\d+(?:[\.,]\d+)?', ' ', cand_scrubbed)
+                            cand_scrubbed = re.sub(r'\(\s*(?:25-?oh|2\s*hrs?|plasma)\s*\)', ' ', cand_scrubbed)
+                            unreadable_tok = _extract_unreadable_value_token(cand_scrubbed)
                             if not unreadable_tok:
-                                num_match = re.search(r'^\s*[:=–\-*\s]*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:[\.,][0-9]+)?)', next_scrubbed)
+                                num_match = re.search(r'^\s*[:=–\-*\s]*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:[\.,][0-9]+)?)', cand_scrubbed)
+                            if num_match or unreadable_tok:
+                                matched_line_offset = offset
+                            break
 
                     if num_match and num_match.group(1):
                         raw_num = num_match.group(1).strip()
@@ -2235,6 +2339,8 @@ def parse_medical_report_text(raw_text, manual_data=None):
                                 line_explicit_status = exp_stat
                                 line_raw_label = exp_raw_lbl
                                 matched_line_indices.add(i)
+                                if matched_line_offset:
+                                    matched_line_indices.add(i + matched_line_offset)
                                 found = True
                                 break
                         except ValueError:
@@ -2351,13 +2457,15 @@ def parse_medical_report_text(raw_text, manual_data=None):
                 advice_hi = f"{info['display_name']} रिपोर्ट में {lbl_txt} (असामान्य) चिह्नित है; डॉक्टर से परामर्श लें।"
                 advice_mr = f"{info['display_name']} अहवालात {lbl_txt} (असामान्य) नमूद आहे; डॉक्टरांचा सल्ला घ्या."
             elif status == 'Normal':
-                advice_en = (
-                    f"Marked {line_raw_label or 'NORMAL'} on the original report."
-                    if eval_res['label_source'] == 'report_printed'
-                    else f"Within the report reference range ({ref_str})."
-                )
-                advice_hi = 'रिपोर्ट के अनुसार मानक संदर्भ सीमा के भीतर सुरक्षित स्थिति।'
-                advice_mr = 'अहवालानुसार प्रमाणित वैद्यकीय संदर्भ मर्यादेच्या आत सुरक्षित.'
+                val_txt = f"{detected_val:g} {active_unit}".strip() if detected_val is not None else (raw_unreadable or 'Normal')
+                if eval_res['label_source'] == 'report_printed' and ref_str != 'Not Provided':
+                    advice_en = f"{info['display_name']} is {val_txt}, lying within your report's reference range ({ref_str}) and marked {line_raw_label or 'NORMAL'}."
+                elif eval_res['label_source'] == 'report_printed':
+                    advice_en = f"{info['display_name']} is {val_txt} and is marked {line_raw_label or 'NORMAL'} on the original report."
+                else:
+                    advice_en = f"{info['display_name']} is {val_txt}, which sits safely inside the report reference interval ({ref_str})."
+                advice_hi = f"{info['display_name']} ({val_txt}) रिपोर्ट की सामान्य सीमा ({ref_str}) के भीतर सुरक्षित है।"
+                advice_mr = f"{info['display_name']} ({val_txt}) अहवालानुसार सामान्य मर्यादेत ({ref_str}) सुरक्षित आहे."
             else:
                 advice_en = eval_res['verification_reason'] or 'Manual verification against the original report is recommended.'
                 advice_hi = 'इस जांच का मान या संदर्भ सीमा स्पष्ट नहीं है; कृपया मूल रिपोर्ट से सत्यापित करें।'
@@ -2464,7 +2572,8 @@ def parse_medical_report_text(raw_text, manual_data=None):
         row_m = re.match(
             r'^([A-Za-z][A-Za-z0-9\s\-\.\(\)/+]{2,45}?)\s*(?:[:=]|\s+)\s*'
             r'(?:(?:HIGH|LOW|NORMAL|ABNORMAL|CRITICAL|BORDERLINE|\[?[HLA]\]?)\s+)?'
-            r'([0-9]+(?:\.[0-9]+)?|\*{2,}|-{2,}|_{2,}|\?{1,}|N/?A|Pending|Unreadable|Illegible|Unclear|[OIl0-9]+[?#@*!]+[A-Za-z0-9?#@*!]*)'
+            r'([0-9]+(?:\.[0-9]+)?|\*{2,}|-{2,}|_{2,}|\?{1,}|N/?A|Pending|Unreadable|Illegible|Unclear|[OIl0-9]+[?#@*!]+[A-Za-z0-9?#@*!]*|'
+            r'Positive|Reactive|Negative|Non[- ]?Reactive|Present|Absent|Trace|Nil|\+{1,4})'
             r'(?!\s*[-–/]\s*[0-9])\s*([A-Za-z%/^0-9\.\*]{0,18})?(.*)$',
             line.strip(),
             flags=re.IGNORECASE,
@@ -2493,10 +2602,31 @@ def parse_medical_report_text(raw_text, manual_data=None):
         raw_val_tok = (row_m.group(2) or '').strip()
         dval = None
         dyn_unreadable = None
-        try:
-            dval = float(raw_val_tok)
-        except ValueError:
+        qualitative_map = {
+            'positive': ('Abnormal', 'POSITIVE'),
+            'reactive': ('Abnormal', 'REACTIVE'),
+            'present': ('Abnormal', 'PRESENT'),
+            'trace': ('Abnormal', 'TRACE'),
+            'negative': ('Normal', 'NEGATIVE'),
+            'non-reactive': ('Normal', 'NON-REACTIVE'),
+            'non reactive': ('Normal', 'NON-REACTIVE'),
+            'absent': ('Normal', 'ABSENT'),
+            'nil': ('Normal', 'NIL'),
+        }
+        qual_hit = None
+        tok_low = raw_val_tok.lower()
+        if tok_low in qualitative_map:
+            qual_hit = qualitative_map[tok_low]
+        elif re.match(r'^\+{1,4}$', raw_val_tok):
+            qual_hit = ('Abnormal', raw_val_tok)
+
+        if qual_hit:
             dyn_unreadable = raw_val_tok
+        else:
+            try:
+                dval = float(raw_val_tok)
+            except ValueError:
+                dyn_unreadable = raw_val_tok
 
         dunit = (row_m.group(3) or '').strip()
         if re.match(r'^[\d\.\-\–/*]+$', dunit):
@@ -2517,31 +2647,35 @@ def parse_medical_report_text(raw_text, manual_data=None):
             lo_ref, hi_ref, ref_disp = None, None, None
 
         exp_status, raw_label = _extract_line_status_label(line)
+        if qual_hit and not exp_status:
+            exp_status, raw_label = qual_hit
 
         # Require a clinical unit, validated biological reference bounds, explicit clinical status, or unreadable marker with clinical context
-        if not (dunit or lo_ref is not None or hi_ref is not None or exp_status or (dyn_unreadable and has_clinical_context)):
+        if not (dunit or lo_ref is not None or hi_ref is not None or exp_status or qual_hit or (dyn_unreadable and has_clinical_context)):
             continue
         if dunit == '%' and not (lo_ref is not None or hi_ref is not None or exp_status or has_clinical_context):
             continue
 
-        organ, cat = _infer_organ_for_custom_test(raw_name)
-        ckey = re.sub(r'[^a-z0-9]+', '_', raw_name.lower()).strip('_') or f'param_{i}'
-        detected_parameters.append(
-            _build_dynamic_param_entry(
-                ckey,
-                raw_name,
-                dval,
-                dunit,
-                lo_ref,
-                hi_ref,
-                cat,
-                organ,
-                explicit_status=exp_status,
-                raw_label=raw_label,
-                ref_display=ref_disp,
-                raw_unreadable=dyn_unreadable,
-            )
+        # Qualitative results preserve textual result & report status cleanly without needing numeric verification
+        pass_unreadable = None if qual_hit else dyn_unreadable
+        entry = _build_dynamic_param_entry(
+            re.sub(r'[^a-z0-9]+', '_', raw_name.lower()).strip('_') or f'param_{i}',
+            raw_name,
+            dval,
+            dunit,
+            lo_ref,
+            hi_ref,
+            *_infer_organ_for_custom_test(raw_name)[::-1],  # (category, organ)
+            explicit_status=exp_status,
+            raw_label=raw_label,
+            ref_display=ref_disp,
+            raw_unreadable=pass_unreadable,
         )
+        if qual_hit:
+            entry['raw_value'] = qual_hit[1]
+            entry['needs_verification'] = False
+            entry['verification_reason'] = None
+        detected_parameters.append(entry)
         seen_custom_names.add(raw_name.lower())
 
     # Generate Multilingual Summaries
@@ -2581,9 +2715,52 @@ def parse_medical_report_text(raw_text, manual_data=None):
         'en': summary_en,
         'hi': summary_hi,
         'mr': summary_mr,
+        'normal_count': normal_count,
         'abnormal_count': abnormal_count,
         'verification_count': verification_count,
         'total_count': len(detected_parameters)
     }
 
     return detected_parameters, multilingual_summary
+
+
+def extract_important_report_points(raw_text):
+    """
+    Extracts all clinically relevant impressions, notes, comments, smear findings,
+    microscopy findings, and qualitative points from written medical/lab reports
+    so important remarks are never silently dropped.
+    """
+    if not raw_text:
+        return []
+    points = []
+    seen = set()
+    cue_prefixes = (
+        'impression', 'conclusion', 'interpretation', 'comment', 'note', 'report note',
+        'advice', 'recommendation', 'clinical significance', 'remarks', 'remark',
+        'rbc morphology', 'wbc morphology', 'platelets on smear', 'peripheral smear',
+        'microscopy', 'culture', 'finding', 'summary', 'critical', 'alert'
+    )
+    qual_cues = (
+        'positive', 'reactive', 'abnormal', 'elevated', 'decreased', 'deficiency',
+        'insufficiency', 'infection', 'anemia', 'thrombocytopenia', 'leukocytosis',
+        'microcytic', 'macrocytic', 'hypochromic', 'anisocytosis', 'present', 'seen'
+    )
+    for raw_ln in raw_text.splitlines():
+        ln = re.sub(r'\s+', ' ', raw_ln).strip(' -•\t')
+        if len(ln) < 10 or len(ln) > 300:
+            continue
+        low = ln.lower()
+        # Skip header/demographics/page numbers
+        if any(skip in low for skip in ('page ', 'reg.date', 'printed on', 'patient name', 'uhid', 'barcode', 'sample collected')):
+            continue
+        has_prefix = any(low.startswith(p) or f"{p}:" in low or f"{p} :" in low for p in cue_prefixes)
+        has_qual = any(re.search(rf'\b{q}\b', low) for q in qual_cues)
+        if has_prefix or has_qual:
+            clean_pt = re.sub(r'^(?:report\s+note)\s*:\s*', '', ln, flags=re.IGNORECASE).strip()
+            norm = clean_pt.lower()
+            if clean_pt and norm not in seen:
+                seen.add(norm)
+                points.append(clean_pt)
+                if len(points) >= 15:
+                    break
+    return points

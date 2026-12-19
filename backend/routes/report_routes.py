@@ -18,6 +18,10 @@ from services.radiology_service import (
     interpret_medical_image_evidence,
     SUPPORTED_IMAGE_EXTENSIONS,
 )
+from services.gemini_vision_service import (
+    format_vision_lab_tests_as_text,
+    is_gemini_vision_configured,
+)
 from services.medical_ai_service import process_medical_report, DEMO_SCENARIOS
 from services.firebase_service import save_doc_to_firestore
 from datetime import datetime
@@ -200,6 +204,49 @@ def upload_and_analyze_report(current_user):
                         visual_bone_part = v_reg
 
             file_text = ocr_detail.get('text') or ''
+            vision_lab_text = ''
+            if is_image_upload and isinstance(vision_result, dict) and vision_result.get('status') == 'ok':
+                vision_lab_text = format_vision_lab_tests_as_text(vision_result)
+            elif ext_dot == '.pdf' and (ocr_detail.get('ocr_pages') or len(file_text.strip()) < 60) and is_gemini_vision_configured():
+                # Scanned PDF fallback/enrichment via Gemini Vision on embedded page images (up to 5 pages)
+                try:
+                    import pypdf
+                    pdf_reader = pypdf.PdfReader(full_path)
+                    merged_tests = []
+                    merged_pts = []
+                    scanned_page_nums = set(ocr_detail.get('ocr_pages') or range(1, min(len(pdf_reader.pages), 5) + 1))
+                    pages_checked = 0
+                    for pg_i, pg in enumerate(pdf_reader.pages, start=1):
+                        if pg_i not in scanned_page_nums or pages_checked >= 5:
+                            continue
+                        for im_i, im_file in enumerate(list(getattr(pg, 'images', []) or [])[:2]):
+                            tmp_pg_path = f"{full_path}_p{pg_i}_{im_i}.png"
+                            try:
+                                with open(tmp_pg_path, 'wb') as tf:
+                                    tf.write(im_file.data)
+                                pg_vis = interpret_medical_image_evidence(tmp_pg_path)
+                                if isinstance(pg_vis, dict) and pg_vis.get('status') == 'ok':
+                                    if vision_result is None:
+                                        vision_result = pg_vis
+                                    if pg_vis.get('image_category') in ('lab_report', 'urine_report'):
+                                        merged_tests.extend(pg_vis.get('extracted_lab_tests') or [])
+                                        merged_pts.extend(pg_vis.get('report_important_points') or [])
+                            finally:
+                                if os.path.exists(tmp_pg_path):
+                                    try:
+                                        os.remove(tmp_pg_path)
+                                    except Exception:
+                                        pass
+                        pages_checked += 1
+                    if isinstance(vision_result, dict) and (merged_tests or merged_pts):
+                        vision_result['extracted_lab_tests'] = merged_tests
+                        vision_result['report_important_points'] = merged_pts
+                        vision_lab_text = format_vision_lab_tests_as_text(vision_result)
+                except Exception:
+                    pass
+
+            if vision_lab_text:
+                extracted_text = f"{extracted_text}\n{vision_lab_text}".strip()
             if file_text:
                 extracted_text = f"{extracted_text}\n{file_text}".strip()
 

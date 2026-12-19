@@ -2465,6 +2465,146 @@ def test_written_lab_ocr_upload_image_and_multipage_pdf(client, monkeypatch):
     assert folate['needs_verification'] is True
 
 
+def test_lab_accuracy_normal_legend_guard_vitd3_multiline_qualitative_and_counts(client):
+    """
+    Covers real-world written lab report edge cases:
+    - '(Normal: 70 - 110)' reference legend must NOT falsely mark a high glucose as Normal.
+    - 'Vitamin D3: 14.2' must extract 14.2 instead of subtype digit 3.
+    - Multi-line '(Method: ...)' wrapping between test name and result value still parses.
+    - Qualitative test rows (Positive/Trace/Negative), exact counts, all important points,
+      and full per-test Normal + Abnormal explanations are preserved.
+    """
+    report_text = """
+    APOLLO DIAGNOSTICS
+    Fasting Blood Sugar: 185 mg/dL (Normal: 70 - 110)
+    SGPT (ALT): 92 U/L (Normal up to 40)
+    Vitamin D3: 14.2 ng/mL (30 - 100)
+    Hemoglobin
+    (SLS Method)
+    14.5 g/dL (13.0 - 17.0) NORMAL
+    Creatinine: 0.9 mg/dL (0.7 - 1.3)
+    Dengue NS1 Antigen: Positive
+    Urine Albumin: Trace
+    Malaria Parasite: Negative
+    Impression: Hyperglycemia and Vitamin D deficiency noted; repeat fasting glucose advised.
+    Clinical Comment: Mild microcytic changes not seen on peripheral smear.
+    """
+    res = client.post('/api/reports/analyze', json={'text': report_text, 'title': 'Full Written Lab Accuracy Test'})
+    assert res.status_code == 200
+    rep = res.get_json()['report']
+    params = {p['name'].lower(): p for p in rep['parameters']}
+
+    fbs = next(v for k, v in params.items() if 'glucose' in k or 'sugar' in k)
+    assert fbs['value'] == 185.0
+    assert fbs['status'] == 'High'
+    assert fbs['label_source'] == 'reference_range_comparison'
+
+    sgpt = next(v for k, v in params.items() if 'sgpt' in k or 'alt' in k)
+    assert sgpt['value'] == 92.0
+    assert sgpt['status'] == 'High'
+
+    vitd = next(v for k, v in params.items() if 'vitamin d' in k)
+    assert vitd['value'] == 14.2
+    assert vitd['status'] == 'Low'
+
+    hb = next(v for k, v in params.items() if v.get('key') == 'hemoglobin')
+    assert hb['value'] == 14.5
+    assert hb['status'] == 'Normal'
+
+    cr = next(v for k, v in params.items() if v.get('key') == 'creatinine')
+    assert cr['status'] == 'Normal'
+    assert '0.7 - 1.3' in cr['guidance']['en']
+
+    dengue = next(v for k, v in params.items() if 'dengue' in k)
+    assert dengue['status'] == 'Abnormal'
+    assert dengue['raw_value'] == 'POSITIVE'
+
+    mal = next(v for k, v in params.items() if 'malaria' in k)
+    assert mal['status'] == 'Normal'
+    assert mal['raw_value'] == 'NEGATIVE'
+
+    # Exact counts must match extracted rows
+    counts = rep['extracted_report_data']['counts']
+    assert counts['total'] == len(rep['parameters']) == 8
+    assert counts['normal'] == 3
+    assert counts['abnormal'] == 5
+    assert counts['verification_needed'] == 0
+
+    # Important points & complete per-test explanations must include both normal and abnormal items
+    pts = " | ".join(rep['extracted_report_data']['important_points']).lower()
+    assert 'hyperglycemia' in pts
+    assert 'peripheral smear' in pts
+    comp_en = rep['comprehensive_explanation']['en']
+    assert len(comp_en['abnormal_findings']) == 5
+    assert len(comp_en['normal_findings']) == 3
+    assert 'creatinine' in comp_en['what_happened'].lower()
+    assert '185' in comp_en['what_happened']
+
+
+def test_gemini_vision_structured_lab_image_extraction_pipeline(client, monkeypatch):
+    """
+    When an uploaded lab report photo/image is analyzed via Gemini Vision (`extracted_lab_tests`
+    + `report_important_points`), verify structured rows, exact counts, printed labels,
+    and per-test explanations flow cleanly end-to-end even when local raw OCR text is noisy.
+    """
+    import io
+    from PIL import Image
+    from services import ocr_service
+    from routes import report_routes
+
+    im = Image.new('RGB', (400, 600), (255, 255, 255))
+    buf = io.BytesIO()
+    im.save(buf, format='PNG')
+
+    noisy_ocr = lambda _p: {'text': 'DR LAL PATHLABS\nSample Photo', 'ocr_status': 'success_image', 'page_count': 1}
+    monkeypatch.setattr(ocr_service, 'extract_text_from_file_detailed', noisy_ocr)
+    monkeypatch.setattr(report_routes, 'extract_text_from_file_detailed', noisy_ocr)
+    monkeypatch.setattr(
+        report_routes,
+        'interpret_medical_image_evidence',
+        lambda _p: {
+            'status': 'ok',
+            'configured': True,
+            'is_medical_image': True,
+            'image_category': 'lab_report',
+            'anatomical_region': 'general',
+            'confidence': 0.96,
+            'image_quality': 'good',
+            'extracted_lab_tests': [
+                {'test_name': 'Hemoglobin (Hb)', 'value_text': '9.8', 'unit': 'g/dL', 'reference_range': '13.0 - 17.0', 'report_label': 'LOW'},
+                {'test_name': 'Total WBC Count', 'value_text': '14200', 'unit': '/cumm', 'reference_range': '4000 - 11000', 'report_label': 'HIGH'},
+                {'test_name': 'Serum Creatinine', 'value_text': '0.85', 'unit': 'mg/dL', 'reference_range': '0.7 - 1.3', 'report_label': 'NORMAL'},
+                {'test_name': 'TSH', 'value_text': '2.4', 'unit': 'uIU/mL', 'reference_range': '0.4 - 4.2', 'report_label': 'NORMAL'},
+            ],
+            'report_important_points': [
+                'Normocytic normochromic anemia pattern with mild leukocytosis.',
+                'Clinical correlation with peripheral smear advised.',
+            ],
+        },
+    )
+
+    res = client.post(
+        '/api/reports/upload',
+        data={'file': (io.BytesIO(buf.getvalue()), 'dr_lal_photo.png', 'image/png')},
+        content_type='multipart/form-data',
+    )
+    assert res.status_code == 200
+    rep = res.get_json()['report']
+    assert rep['modality'] == 'blood_test'
+    counts = rep['extracted_report_data']['counts']
+    assert counts['total'] == 4
+    assert counts['normal'] == 2
+    assert counts['abnormal'] == 2
+    assert counts['verification_needed'] == 0
+    assert any('leukocytosis' in pt.lower() for pt in rep['extracted_report_data']['important_points'])
+    params = {p['name'].lower(): p for p in rep['parameters']}
+    assert next(v for k, v in params.items() if 'hemoglobin' in k)['status'] == 'Low'
+    assert next(v for k, v in params.items() if 'leukocyte' in k or 'wbc' in k)['status'] == 'High'
+    assert next(v for k, v in params.items() if 'creatinine' in k)['status'] == 'Normal'
+    assert next(v for k, v in params.items() if 'tsh' in k)['status'] == 'Normal'
+
+
+
 
 
 

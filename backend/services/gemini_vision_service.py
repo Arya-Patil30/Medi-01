@@ -188,6 +188,10 @@ _SYSTEM_PROMPT = (
     "4. If image resolution, cropping, motion blur, or contrast prevents confident identification, set `anatomical_region` to 'uncertain', "
     "set `confidence` below 0.55, and set `suspected_severity` to 'Verification Needed'.\n"
     "5. Never present findings as a confirmed clinical diagnosis; note limitations in `uncertainty_notes`.\n"
+    "6. If `image_category` is `'lab_report'` or `'urine_report'`, transcribe EVERY test row visible in the document "
+    "into `extracted_lab_tests` (`test_name`, `value_text`, `unit`, `reference_range`, `report_label` exactly as printed e.g. HIGH/LOW/NORMAL/ABNORMAL or empty string if none) "
+    "and list ALL printed impressions, comments, interpretations, qualitative findings, or clinical notes into `report_important_points`. "
+    "Read exact numbers, units, and reference ranges verbatim; never invent missing values or ranges.\n"
     "Return ONLY valid JSON matching the requested schema."
 )
 
@@ -232,6 +236,21 @@ _RESPONSE_SCHEMA = {
             'type': 'STRING',
             'enum': sorted(CANONICAL_SEVERITIES),
         },
+        'extracted_lab_tests': {
+            'type': 'ARRAY',
+            'items': {
+                'type': 'OBJECT',
+                'properties': {
+                    'test_name': {'type': 'STRING'},
+                    'value_text': {'type': 'STRING'},
+                    'unit': {'type': 'STRING'},
+                    'reference_range': {'type': 'STRING'},
+                    'report_label': {'type': 'STRING'},
+                },
+                'required': ['test_name', 'value_text'],
+            },
+        },
+        'report_important_points': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
     },
     'required': [
         'is_medical_image',
@@ -300,6 +319,29 @@ def _normalize_gemini_payload(raw_json: Dict[str, Any], img_meta: Dict[str, Any]
         if str(q).strip()
     ]
 
+    extracted_lab_tests = []
+    for row in (raw_json.get('extracted_lab_tests') or [])[:80]:
+        if isinstance(row, dict):
+            t_name = str(row.get('test_name') or '').strip()[:120]
+            t_val = str(row.get('value_text') or '').strip()[:60]
+            if not t_name:
+                continue
+            extracted_lab_tests.append({
+                'test_name': t_name,
+                'value_text': t_val or 'Unreadable',
+                'unit': str(row.get('unit') or '').strip()[:40],
+                'reference_range': str(row.get('reference_range') or '').strip()[:80],
+                'report_label': str(row.get('report_label') or '').strip().upper()[:30],
+            })
+
+    report_important_points = []
+    seen_pts = set()
+    for pt in (raw_json.get('report_important_points') or [])[:30]:
+        clean_pt = str(pt or '').strip()[:300]
+        if clean_pt and clean_pt.lower() not in seen_pts:
+            seen_pts.add(clean_pt.lower())
+            report_important_points.append(clean_pt)
+
     # Safety clamp: poor quality or low confidence (< 0.55) cannot emit definitive non-uncertain result
     if not is_med or cat == 'non_medical':
         cat = 'non_medical'
@@ -329,8 +371,46 @@ def _normalize_gemini_payload(raw_json: Dict[str, Any], img_meta: Dict[str, Any]
         'primary_summary': str(raw_json.get('primary_summary') or '').strip()[:500],
         'uncertainty_notes': uncertainties,
         'suspected_severity': sev,
+        'extracted_lab_tests': extracted_lab_tests,
+        'report_important_points': report_important_points,
         'original_dimensions': [img_meta.get('original_width', 0), img_meta.get('original_height', 0)],
     }
+
+
+def format_vision_lab_tests_as_text(vision_result: Optional[Dict[str, Any]]) -> str:
+    """
+    Converts structured Gemini Vision lab extraction into canonical single-row text
+    lines so `ocr_service.parse_medical_report_text` preserves exact columns, printed
+    units/ranges/labels, and clinical notes when an image or scanned lab page is uploaded.
+    """
+    if not isinstance(vision_result, dict) or vision_result.get('status') != 'ok':
+        return ''
+    lines = []
+    for row in vision_result.get('extracted_lab_tests') or []:
+        if not isinstance(row, dict):
+            continue
+        name = (row.get('test_name') or '').strip()
+        val = (row.get('value_text') or '').strip()
+        if not name or not val:
+            continue
+        unit = (row.get('unit') or '').strip()
+        ref = (row.get('reference_range') or '').strip()
+        lbl = (row.get('report_label') or '').strip()
+        parts = [f"{name}: {val}"]
+        if unit:
+            parts.append(unit)
+        if ref and ref.lower() not in ('not provided', 'n/a', 'none', '-'):
+            parts.append(f"({ref})")
+        if lbl:
+            parts.append(lbl)
+        lines.append(" ".join(parts))
+
+    for pt in vision_result.get('report_important_points') or []:
+        clean_pt = str(pt or '').strip()
+        if clean_pt:
+            lines.append(f"Report Note: {clean_pt}")
+
+    return "\n".join(lines).strip()
 
 
 def _compute_backoff_delay(attempt: int) -> float:

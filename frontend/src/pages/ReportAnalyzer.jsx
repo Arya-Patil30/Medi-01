@@ -57,6 +57,7 @@ export default function ReportAnalyzer() {
   const [visualizerType, setVisualizerType] = useState('organs'); // 'organs' or 'procedure'
   const [highlightedOrgan, setHighlightedOrgan] = useState('general');
   const [selectedCategory, setSelectedCategory] = useState('all');
+  const [selectedStatusFilter, setSelectedStatusFilter] = useState('all');
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -351,17 +352,27 @@ export default function ReportAnalyzer() {
     if (labName) lines.push(`Laboratory / Center: ${labName}`);
     if (examDate) lines.push(`Examination Date: ${examDate}`);
     if (meta?.patient_name) lines.push(`Patient Reference: ${meta.patient_name}`);
-    (analysisResult?.extracted_report_data?.impressions_in_report || []).forEach(imp => {
-      lines.push(`Report Impression: ${imp}`);
+    const points = (
+      analysisResult?.extracted_report_data?.important_points
+      || analysisResult?.extracted_report_data?.impressions_in_report
+      || []
+    );
+    points.forEach(imp => {
+      lines.push(`Report Point / Impression: ${imp}`);
     });
     if (Array.isArray(analysisResult.parameters) && analysisResult.parameters.length > 0) {
+      const abnCnt = analysisResult.parameters.filter(p => ['High', 'Low', 'Abnormal', 'Positive', 'Reactive', 'Critical High', 'Critical Low'].includes(p.status)).length;
+      const verifCnt = analysisResult.parameters.filter(p => (p.needs_verification || String(p.status || '').toLowerCase().includes('verification')) && !['High', 'Low', 'Abnormal', 'Positive', 'Reactive', 'Critical High', 'Critical Low', 'Normal'].includes(p.status)).length;
+      const normCnt = analysisResult.parameters.filter(p => p.status === 'Normal' && !p.needs_verification).length;
+      lines.push(`Parameter Counts -> Total: ${analysisResult.parameters.length} | Normal: ${normCnt} | Abnormal/Flagged: ${abnCnt} | Verification Needed: ${verifCnt}`);
       analysisResult.parameters.forEach(p => {
         const displayVal = p.value !== null && p.value !== undefined && p.value !== ''
           ? p.value
           : (p.raw_value || 'Unreadable');
         const labelNote = p.report_label ? ` | Report Label: ${p.report_label}` : '';
         const verifNote = p.needs_verification ? ' | MANUAL VERIFICATION REQUIRED' : '';
-        lines.push(`- ${p.name}: ${displayVal} ${p.unit || ''} (Ref: ${p.reference_range || 'Not Provided'}) [${p.status}${labelNote}${verifNote}]`);
+        const whyTxt = p.guidance?.en || p.meaning?.en || '';
+        lines.push(`- ${p.name}: ${displayVal} ${p.unit || ''} (Ref: ${p.reference_range || 'Not Provided'}) [${p.status}${labelNote}${verifNote}]${whyTxt ? ` -> ${whyTxt}` : ''}`);
       });
     } else {
       lines.push('- No structured numerical lab biomarkers extracted.');
@@ -670,10 +681,18 @@ export default function ReportAnalyzer() {
 
   const healthScore = calculateHealthScore();
 
-  // Filter parameters by selected category
+  // Filter parameters by selected category & status
+  const isParamAbnormal = (p) => ['High', 'Low', 'Abnormal', 'Positive', 'Reactive', 'Critical High', 'Critical Low'].includes(p?.status);
+  const isParamVerification = (p) => !isParamAbnormal(p) && (Boolean(p?.needs_verification) || String(p?.status || '').toLowerCase().includes('verification'));
+  const isParamNormal = (p) => p?.status === 'Normal' && !p?.needs_verification;
+
   const filteredParameters = analysisResult?.parameters ? analysisResult.parameters.filter(param => {
-    if (selectedCategory === 'all') return true;
-    return param.category === selectedCategory;
+    const catOk = selectedCategory === 'all' || param.category === selectedCategory;
+    if (!catOk) return false;
+    if (selectedStatusFilter === 'abnormal') return isParamAbnormal(param);
+    if (selectedStatusFilter === 'normal') return isParamNormal(param);
+    if (selectedStatusFilter === 'verification') return isParamVerification(param);
+    return true;
   }) : [];
 
   // Focus specific organ in 3D visualizer
@@ -1803,9 +1822,9 @@ export default function ReportAnalyzer() {
                           <div className="p-4 rounded-2xl bg-teal-50/70 border border-teal-200/90 space-y-1.5">
                             <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-teal-900">
                               <span>🔬</span>
-                              <span>{language === 'mr' ? 'तुमच्या शरीरात नेमके काय घडले' : language === 'hi' ? 'आपके शरीर में क्या हुआ है' : 'What Happened in Your Body'}</span>
+                              <span>{language === 'mr' ? 'तुमच्या शरीरात नेमके काय घडले' : language === 'hi' ? 'आपके शरीर में क्या हुआ है' : 'Detailed Per-Test & Clinical Findings'}</span>
                             </div>
-                            <p className="text-xs sm:text-sm text-teal-950 leading-relaxed font-medium">
+                            <p className="text-xs sm:text-sm text-teal-950 leading-relaxed font-medium whitespace-pre-line">
                               {comp.what_happened}
                             </p>
                           </div>
@@ -1822,25 +1841,42 @@ export default function ReportAnalyzer() {
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 pt-1">
-                    <span>{tr('Total Biomarkers:', 'कुल पैरामीटर्स:', 'एकूण घटक:')} <strong>{analysisResult.parameters?.length || 0}</strong></span>
-                    <span>&bull;</span>
-                    <span className="text-emerald-700 font-bold">
-                      {tr('Normal:', 'सामान्य:', 'सामान्य:')} {analysisResult.parameters?.filter(p => p.status === 'Normal').length || 0}
-                    </span>
-                    <span>&bull;</span>
-                    <span className="text-rose-700 font-bold">
-                      {tr('Variances:', 'असामान्य:', 'असामान्य:')} {analysisResult.parameters?.filter(p => p.status !== 'Normal').length || 0}
-                    </span>
-                  </div>
+                  {(() => {
+                    const allP = analysisResult.parameters || [];
+                    const nNorm = analysisResult.extracted_report_data?.counts?.normal ?? allP.filter(p => isParamNormal(p)).length;
+                    const nAbn = analysisResult.extracted_report_data?.counts?.abnormal ?? allP.filter(p => isParamAbnormal(p)).length;
+                    const nVerif = analysisResult.extracted_report_data?.counts?.verification_needed ?? allP.filter(p => isParamVerification(p)).length;
+                    return (
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 pt-1">
+                        <span>{tr('Total Tests:', 'कुल जांच:', 'एकूण चाचण्या:')} <strong>{allP.length}</strong></span>
+                        <span>&bull;</span>
+                        <span className="text-emerald-700 font-bold">
+                          {tr('Normal:', 'सामान्य:', 'सामान्य:')} {nNorm}
+                        </span>
+                        <span>&bull;</span>
+                        <span className="text-rose-700 font-bold">
+                          {tr('Abnormal / Flagged:', 'असामान्य (High/Low):', 'असामान्य (High/Low):')} {nAbn}
+                        </span>
+                        {nVerif > 0 && (
+                          <>
+                            <span>&bull;</span>
+                            <span className="text-amber-700 font-bold">
+                              {tr('Manual Verification:', 'सत्यापन आवश्यक:', 'पडताळणी आवश्यक:')} {nVerif}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Extracted Report Metadata vs AI Label Separation */}
                   {((analysisResult.extracted_report_data?.metadata &&
                     Object.values(analysisResult.extracted_report_data.metadata).some(Boolean)) ||
+                    analysisResult.extracted_report_data?.important_points?.length > 0 ||
                     analysisResult.extracted_report_data?.impressions_in_report?.length > 0) ? (
                     <div className="mt-2 p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
                       <p className="font-black uppercase tracking-wider text-slate-700 text-[10px]">
-                        {tr('Extracted Original Report Information', 'मूल रिपोर्ट से प्राप्त विवरण', 'मूळ अहवालातील माहिती')}
+                        {tr('Extracted Original Report Information & Important Points', 'मूल रिपोर्ट से प्राप्त विवरण एवं महत्वपूर्ण बिंदु', 'मूळ अहवालातील माहिती व महत्त्वाचे मुद्दे')}
                       </p>
                       <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-700">
                         {(analysisResult.extracted_report_data?.metadata?.laboratory_or_hospital || analysisResult.extracted_report_data?.metadata?.lab_name) && (
@@ -1853,9 +1889,12 @@ export default function ReportAnalyzer() {
                           <span><strong>Patient:</strong> {analysisResult.extracted_report_data.metadata.patient_name}</span>
                         )}
                       </div>
-                      {analysisResult.extracted_report_data?.impressions_in_report?.map((imp, idx) => (
-                        <p key={idx} className="text-slate-800 font-medium">
-                          <strong>{tr('Stated in Report:', 'रिपोर्ट का निष्कर्ष:', 'अहवालातील निष्कर्ष:')}</strong> {imp}
+                      {(analysisResult.extracted_report_data?.important_points?.length
+                        ? analysisResult.extracted_report_data.important_points
+                        : (analysisResult.extracted_report_data?.impressions_in_report || [])
+                      ).map((imp, idx) => (
+                        <p key={idx} className="text-slate-800 font-medium leading-relaxed">
+                          &bull; {imp}
                         </p>
                       ))}
                     </div>
@@ -2045,10 +2084,34 @@ export default function ReportAnalyzer() {
               )}
             </div>
 
-            {/* Biomarker Category Filter Tabs & Intervals (only when numeric lab markers exist) */}
+            {/* Biomarker Status + Category Filter Tabs */}
             {analysisResult.parameters && analysisResult.parameters.length > 0 && (
               <>
-            <div className="flex flex-wrap items-center gap-1.5 bg-white p-2.5 rounded-2xl border border-slate-200 shadow-xs">
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5 bg-white p-2.5 rounded-2xl border border-slate-200 shadow-xs">
+                {[
+                  { id: 'all', label: `${tr('All Results', 'सभी परिणाम', 'सर्व निकाल')} (${analysisResult.parameters.length})` },
+                  { id: 'abnormal', label: `${tr('Abnormal / High / Low', 'असामान्य (High/Low)', 'असामान्य (High/Low)')} (${analysisResult.parameters.filter(p => isParamAbnormal(p)).length})` },
+                  { id: 'normal', label: `${tr('Normal', 'सामान्य', 'सामान्य')} (${analysisResult.parameters.filter(p => isParamNormal(p)).length})` },
+                  ...(analysisResult.parameters.some(p => isParamVerification(p))
+                    ? [{ id: 'verification', label: `${tr('Verification Needed', 'सत्यापन आवश्यक', 'पडताळणी आवश्यक')} (${analysisResult.parameters.filter(p => isParamVerification(p)).length})` }]
+                    : [])
+                ].map(stTab => (
+                  <button
+                    key={stTab.id}
+                    type="button"
+                    onClick={() => setSelectedStatusFilter(stTab.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                      selectedStatusFilter === stTab.id
+                        ? (stTab.id === 'abnormal' ? 'bg-rose-600 text-white shadow-xs' : stTab.id === 'normal' ? 'bg-emerald-600 text-white shadow-xs' : 'bg-slate-900 text-white shadow-xs')
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {stTab.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 bg-white p-2.5 rounded-2xl border border-slate-200 shadow-xs">
               {[
                 { id: 'all', label: tr('All Biomarkers', 'सभी घटक', 'सर्व घटक') },
                 { id: 'bones', label: tr('🦴 Bone & Minerals', '🦴 हड्डी व खनिज', '🦴 हाडे व खनिजे') },
@@ -2072,6 +2135,7 @@ export default function ReportAnalyzer() {
                   {cat.label}
                 </button>
               ))}
+              </div>
             </div>
 
             {/* Extracted Laboratory Results Table + Biomarkers Grid */}
@@ -2113,6 +2177,7 @@ export default function ReportAnalyzer() {
                       <th className="py-3 px-3.5">{tr('Unit', 'इकाई', 'एकक')}</th>
                       <th className="py-3 px-3.5">{tr('Reference Range', 'सामान्य सीमा', 'संदर्भ मर्यादा')}</th>
                       <th className="py-3 px-3.5">{tr('Report Label / Status', 'रिपोर्ट लेबल / स्थिति', 'अहवाल लेबल / स्थिती')}</th>
+                      <th className="py-3 px-3.5">{tr('Clinical Explanation', 'चिकित्सा व्याख्या', 'वैद्यकीय स्पष्टीकरण')}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -2161,6 +2226,9 @@ export default function ReportAnalyzer() {
                                 {tr('Printed:', 'रिपोर्ट पर दर्ज:', 'मूळ लेबल:')} {param.report_label}
                               </span>
                             )}
+                          </td>
+                          <td className="py-2.5 px-3.5 text-xs text-slate-700 leading-relaxed max-w-xs">
+                            {(param.guidance && (param.guidance[language] || param.guidance.en)) || (param.meaning && (param.meaning[language] || param.meaning.en)) || '—'}
                           </td>
                         </tr>
                       );
@@ -2313,7 +2381,7 @@ export default function ReportAnalyzer() {
                           <p className={`leading-relaxed ${
                             isVerification ? 'text-amber-900 font-medium' : isNormal ? 'text-slate-600' : isHigh || isAbnormal ? 'text-rose-900 font-medium' : 'text-amber-950 font-medium'
                           }`}>
-                            <strong className="text-slate-800">{tr('Recommendation:', 'सलाह:', 'शिफारस:')} </strong>
+                            <strong className="text-slate-800">{tr(`Why It Is ${param.status}:`, 'व्याख्या व कारण:', 'विश्लेषण व कारण:')} </strong>
                             {adviceText}
                           </p>
                         )}
