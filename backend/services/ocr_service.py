@@ -102,7 +102,8 @@ MEDICAL_DICTIONARY = {
         'aliases': [
             'wbc', 'white blood cells', 'total leukocyte count', 'tlc', 'white blood cell count',
             'leukocyte count', 'w.b.c.count', 'w.b.c.', 'wbccount', 'w.b.c', 'wbc.count', 'w.bccount',
-            'totalleukocytecount', 'total leukocytes', 'total leucocyte count', 'wbc count'
+            'totalleukocytecount', 'total leukocytes', 'total leucocyte count', 'wbc count',
+            'total wbc count', 'total wbc', 'wbc total'
         ],
         'display_name': 'Total Leukocyte Count (WBC)',
         'unit': '/cu mm',
@@ -2502,10 +2503,35 @@ def parse_medical_report_text(raw_text, manual_data=None):
             })
 
     # Strategy 4: Dynamic custom manual items passed directly in manual_data
-    seen_custom_names = {p['name'].lower() for p in detected_parameters}
+    seen_custom_names = set()
+    seen_custom_alnum = set()
+
+    def _register_seen_name(nm):
+        nl = (nm or '').strip().lower()
+        if not nl:
+            return
+        seen_custom_names.add(nl)
+        base = re.sub(r'\([^)]*\)', '', nl).strip()
+        if base:
+            seen_custom_names.add(base)
+        for cand in (nl, base):
+            al = re.sub(r'[^a-z0-9]+', '', cand)
+            if al:
+                seen_custom_alnum.add(al)
+
+    for p in detected_parameters:
+        _register_seen_name(p.get('name'))
+        pk = p.get('key')
+        if pk:
+            _register_seen_name(pk)
+        if pk in MEDICAL_DICTIONARY:
+            for al in MEDICAL_DICTIONARY[pk].get('aliases', []):
+                _register_seen_name(al)
+
     for cp in custom_manual_items:
         cname = str(cp.get('name', '')).strip()
-        if not cname or cname.lower() in seen_custom_names:
+        cname_alnum = re.sub(r'[^a-z0-9]+', '', re.sub(r'\([^)]*\)', '', cname.lower()))
+        if not cname or cname.lower() in seen_custom_names or cname_alnum in seen_custom_alnum:
             continue
         try:
             cval = float(str(cp.get('value')).replace(',', '').strip())
@@ -2525,7 +2551,7 @@ def parse_medical_report_text(raw_text, manual_data=None):
         detected_parameters.append(
             _build_dynamic_param_entry(ckey, cname, cval, cunit, clo, chi, cat, organ)
         )
-        seen_custom_names.add(cname.lower())
+        _register_seen_name(cname)
 
     # Strategy 5: Universal Dynamic Row Extractor for unlisted lab rows in pasted/OCR text
     SKIP_META_WORDS = (
@@ -2583,6 +2609,8 @@ def parse_medical_report_text(raw_text, manual_data=None):
 
         raw_name = row_m.group(1).strip(' :-.\t')
         raw_name_lower = raw_name.lower()
+        raw_name_base = re.sub(r'\([^)]*\)', '', raw_name_lower).strip()
+        raw_name_alnum = re.sub(r'[^a-z0-9]+', '', raw_name_base or raw_name_lower)
         name_words = raw_name_lower.split()
         has_explicit_delim = bool(re.search(r'[:=]|\s{2,}|\t', line.strip()[:len(row_m.group(1)) + 4]))
         if not has_explicit_delim and any(pw in PROSE_WORDS for pw in name_words):
@@ -2591,6 +2619,8 @@ def parse_medical_report_text(raw_text, manual_data=None):
             not raw_name
             or len(raw_name) < 2
             or raw_name_lower in seen_custom_names
+            or raw_name_base in seen_custom_names
+            or (raw_name_alnum and raw_name_alnum in seen_custom_alnum)
             or raw_name_lower in SKIP_LABEL_EXACT
             or re.search(r'\d+\s*[-–]\s*\d+$', raw_name)
         ):
@@ -2627,6 +2657,19 @@ def parse_medical_report_text(raw_text, manual_data=None):
                 dval = float(raw_val_tok)
             except ValueError:
                 dyn_unreadable = raw_val_tok
+
+        is_alias_of_seen_val = False
+        if dval is not None:
+            for existing_p in detected_parameters:
+                ex_val = existing_p.get('value')
+                if ex_val is not None and abs(float(ex_val) - float(dval)) < 1e-6:
+                    ex_key = existing_p.get('key')
+                    ex_aliases = MEDICAL_DICTIONARY.get(ex_key, {}).get('aliases', []) if ex_key else [existing_p.get('name', '').lower()]
+                    if any(len(al) >= 3 and re.search(rf'\b{re.escape(al)}\b', raw_name_lower) for al in ex_aliases):
+                        is_alias_of_seen_val = True
+                        break
+        if is_alias_of_seen_val:
+            continue
 
         dunit = (row_m.group(3) or '').strip()
         if re.match(r'^[\d\.\-\–/*]+$', dunit):
@@ -2676,7 +2719,7 @@ def parse_medical_report_text(raw_text, manual_data=None):
             entry['needs_verification'] = False
             entry['verification_reason'] = None
         detected_parameters.append(entry)
-        seen_custom_names.add(raw_name.lower())
+        _register_seen_name(raw_name)
 
     # Generate Multilingual Summaries
     abnormal_count = sum(1 for p in detected_parameters if p['status'] in ('High', 'Low', 'Abnormal', 'Positive', 'Reactive'))
@@ -2755,12 +2798,13 @@ def extract_important_report_points(raw_text):
             continue
         has_prefix = any(low.startswith(p) or f"{p}:" in low or f"{p} :" in low for p in cue_prefixes)
         has_qual = any(re.search(rf'\b{q}\b', low) for q in qual_cues)
-        if has_prefix or has_qual:
-            clean_pt = re.sub(r'^(?:report\s+note)\s*:\s*', '', ln, flags=re.IGNORECASE).strip()
-            norm = clean_pt.lower()
-            if clean_pt and norm not in seen:
+        looks_like_numeric_table_row = bool(re.search(_LAB_UNIT_PATTERN, low, flags=re.IGNORECASE) and re.search(r'\d', low))
+        if has_prefix or (has_qual and not looks_like_numeric_table_row):
+            clean_pt = re.sub(r'^(?:report\s+note|impression|conclusion|interpretation|comment|remarks?)\s*:\s*', '', ln, flags=re.IGNORECASE).strip()
+            norm = re.sub(r'[^a-z0-9]+', ' ', clean_pt.lower()).strip()
+            if clean_pt and norm and norm not in seen:
                 seen.add(norm)
-                points.append(clean_pt)
+                points.append(ln if has_prefix else clean_pt)
                 if len(points) >= 15:
                     break
     return points

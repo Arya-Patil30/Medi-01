@@ -2556,7 +2556,18 @@ def test_gemini_vision_structured_lab_image_extraction_pipeline(client, monkeypa
     buf = io.BytesIO()
     im.save(buf, format='PNG')
 
-    noisy_ocr = lambda _p: {'text': 'DR LAL PATHLABS\nSample Photo', 'ocr_status': 'success_image', 'page_count': 1}
+    noisy_ocr = lambda _p: {
+        'text': (
+            'DR LAL PATHLABS\n'
+            'Hemoglobin 9.8 g/dL 13.0 - 17.0 LOW\n'
+            'Total WBC Count 14200 /cumm 4000 - 11000 HIGH\n'
+            'Creatinine 0.85 mg/dL 0.7 - 1.3 NORMAL\n'
+            'TSH 2.4 uIU/mL 0.4 - 4.2 NORMAL\n'
+            'Sample Photo'
+        ),
+        'ocr_status': 'success_image',
+        'page_count': 1,
+    }
     monkeypatch.setattr(ocr_service, 'extract_text_from_file_detailed', noisy_ocr)
     monkeypatch.setattr(report_routes, 'extract_text_from_file_detailed', noisy_ocr)
     monkeypatch.setattr(
