@@ -590,9 +590,15 @@ export default function ReportAnalysis() {
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium">
                   {filteredParameters.map((param, i) => {
-                    const isHigh = param.status === 'High' || param.status === 'Critical High';
-                    const isLow = param.status === 'Low' || param.status === 'Critical Low';
-                    const isNormal = param.status === 'Normal';
+                    const statusLower = String(param.status || '').toLowerCase();
+                    const isHigh = statusLower === 'high' || statusLower === 'critical high';
+                    const isLow = statusLower === 'low' || statusLower === 'critical low';
+                    const isAbnormal = statusLower === 'abnormal';
+                    const isNormal = statusLower === 'normal';
+                    const isVerification = Boolean(param.needs_verification) || statusLower.includes('verification');
+                    const displayVal = param.value !== null && param.value !== undefined && param.value !== ''
+                      ? param.value
+                      : (param.raw_value || 'Unreadable');
 
                     return (
                       <tr key={i} className="hover:bg-slate-50/70 transition-colors">
@@ -601,18 +607,23 @@ export default function ReportAnalysis() {
                           {param.category && (
                             <span className="text-[10px] text-slate-400 capitalize">{param.category}</span>
                           )}
+                          {param.verification_reason && (
+                            <span className="block text-[11px] text-amber-700 font-normal mt-0.5">{param.verification_reason}</span>
+                          )}
                         </td>
                         <td className="py-3 px-3 font-mono font-bold text-slate-800">
-                          {param.value} {param.unit}
+                          {displayVal} {param.unit}
                         </td>
                         <td className="py-3 px-3 text-slate-500 text-xs">
-                          {param.reference_range || 'Normal Range'} {param.unit}
+                          {param.reference_range ? `${param.reference_range}${param.unit ? ` ${param.unit}` : ''}` : tr('Not Provided', 'उपलब्ध नहीं', 'दिलेले नाही')}
                         </td>
                         <td className="py-3 px-3">
                           <span
                             className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                              isHigh
-                                ? 'bg-orange-100 text-orange-800'
+                              isVerification
+                                ? 'bg-slate-200 text-slate-800'
+                                : isHigh || isAbnormal
+                                ? 'bg-rose-100 text-rose-800'
                                 : isLow
                                 ? 'bg-amber-100 text-amber-800'
                                 : 'bg-emerald-100 text-emerald-800'
@@ -620,6 +631,11 @@ export default function ReportAnalysis() {
                           >
                             {param.status}
                           </span>
+                          {param.report_label && (
+                            <span className="block text-[10px] text-slate-500 mt-0.5">
+                              {tr('Printed:', 'रिपोर्ट पर दर्ज:', 'मूळ लेबल:')} {param.report_label}
+                            </span>
+                          )}
                         </td>
                       </tr>
                     );

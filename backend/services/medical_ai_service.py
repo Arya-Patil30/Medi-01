@@ -1841,7 +1841,77 @@ def build_comprehensive_biomarker_explanation(
         }
         return simple_exp, comprehensive, ocr_status
 
-    # CASE 2: All parameters are normal
+    # CASE 2: No abnormal parameters, but verify if any items have unreadable/missing reference ranges
+    verification_parameters = [
+        p for p in (all_parameters or [])
+        if p.get('needs_verification') or p.get('status') in ('Verification Needed', 'Uncertain') or p.get('value') is None
+    ]
+    if abnormal_count == 0 and verification_parameters:
+        ocr_status = "verification_needed"
+        verif_bullets_en = "\n".join([
+            f"• {p['name']}: {p.get('raw_value') or 'Unreadable'} {p.get('unit', '')}".strip()
+            + (f" (Ref: {p['reference_range']})" if p.get('reference_range') and p.get('reference_range') != 'Not Provided' else " (Reference: Not Provided)")
+            + f" — {p.get('verification_reason') or 'Manual verification needed'}"
+            for p in verification_parameters
+        ])
+        overview_en = (
+            f"Extracted {total_count} test(s), of which {len(verification_parameters)} require manual verification because "
+            f"either the result value was unreadable or no reference range/status label was printed on the report:\n\n"
+            f"{verif_bullets_en}\n\n"
+            "No missing reference ranges or normal/abnormal labels were invented. Please check the original printed report or consult your physician."
+        )
+        overview_hi = (
+            f"रिपोर्ट से कुल {total_count} जांचें पढ़ी गईं, जिनमें से {len(verification_parameters)} में मान अस्पष्ट है या संदर्भ सीमा उपलब्ध नहीं है:\n\n"
+            f"{verif_bullets_en}\n\n"
+            "कृपया मूल रिपोर्ट से मान की पुष्टि करें या डॉक्टर से सलाह लें।"
+        )
+        overview_mr = (
+            f"अहवालातून एकूण {total_count} तपासण्या वाचल्या गेल्या, त्यापैकी {len(verification_parameters)} घटकांचे मूल्य अस्पष्ट आहे किंवा संदर्भ मर्यादा उपलब्ध नाही:\n\n"
+            f"{verif_bullets_en}\n\n"
+            "कृपया मूळ अहवालावरून खात्री करा किंवा डॉक्टरांचा सल्ला घ्या."
+        )
+        simple_exp = {'en': overview_en, 'hi': overview_hi, 'mr': overview_mr}
+        comprehensive = {
+            'en': {
+                'status': 'verification_needed',
+                'overview': overview_en,
+                'organ_analogy': 'Extracted values and reference ranges must match your printed lab report before interpreting organ status.',
+                'what_happened': f"{len(verification_parameters)} extracted row(s) lacked a readable value or printed reference range/label.",
+                'abnormal_findings': [],
+                'symptoms': ['Verify unreadable or missing-reference items directly on the printed report.'],
+                'foods_to_eat': ['Maintain balanced nutrition and consult your clinician before making dietary changes.'],
+                'foods_to_avoid': ['Do not alter prescribed medications without physician confirmation.'],
+                'lifestyle_routine': ['Keep the original printed laboratory sheet ready for doctor review.'],
+                'doctor_questions': ['Could you review these laboratory items against the full printed report?'],
+            },
+            'hi': {
+                'status': 'verification_needed',
+                'overview': overview_hi,
+                'organ_analogy': 'अंग की स्थिति का आकलन करने से पहले अस्पष्ट मान या संदर्भ सीमा की पुष्टि आवश्यक है।',
+                'what_happened': f"{len(verification_parameters)} जांचों में मान अस्पष्ट या संदर्भ सीमा अनुपस्थित पाई गई।",
+                'abnormal_findings': [],
+                'symptoms': ['मूल मुद्रित रिपोर्ट से मान का मिलान करें।'],
+                'foods_to_eat': ['डॉक्टर से परामर्श के बाद ही आहार या दवा में बदलाव करें।'],
+                'foods_to_avoid': ['बिना चिकित्सकीय सलाह के कोई दवा बंद न करें।'],
+                'lifestyle_routine': ['डॉक्टर के पास मूल लैब रिपोर्ट साथ ले जाएं।'],
+                'doctor_questions': ['कृपया मूल रिपोर्ट के आधार पर इन जांचों की समीक्षा करें।'],
+            },
+            'mr': {
+                'status': 'verification_needed',
+                'overview': overview_mr,
+                'organ_analogy': 'अवयवाचे विश्लेषण करण्यापूर्वी अस्पष्ट मूल्य किंवा संदर्भ मर्यादा तपासणे आवश्यक आहे.',
+                'what_happened': f"{len(verification_parameters)} घटकांचे मूल्य अस्पष्ट किंवा संदर्भ मर्यादा अपूर्ण आढळली.",
+                'abnormal_findings': [],
+                'symptoms': ['मूळ छापील अहवालावरून या मूल्यांची खात्री करा.'],
+                'foods_to_eat': ['डॉक्टरांच्या सल्ल्याशिवाय आहारात मोठे बदल करू नका.'],
+                'foods_to_avoid': ['डॉक्टरांच्या सल्ल्याशिवाय कोणतीही औषधे बंद करू नका.'],
+                'lifestyle_routine': ['मूळ लॅब अहवाल डॉक्टरांना दाखवण्यासाठी सोबत ठेवा.'],
+                'doctor_questions': ['कृपया मूळ अहवालावरून या तपासणी मूल्यांची खात्री कराल का?'],
+            },
+        }
+        return simple_exp, comprehensive, ocr_status
+
+    # CASE 2B: All parameters are verified normal
     if abnormal_count == 0:
         ocr_status = "success"
         overview_en = (
@@ -2741,44 +2811,61 @@ def build_comprehensive_biomarker_explanation(
         }
     organ_display = organ_data['organ_name']
 
-    # Build abnormal findings list
+    # Build abnormal findings list strictly from extracted fields
     findings_list = []
     for p in abnormal_parameters:
+        disp_val = p.get('raw_value') if p.get('value') is None else p.get('value')
         findings_list.append({
             'name': p.get('name', ''),
-            'value': p.get('value', 0),
+            'value': disp_val if disp_val is not None else 'Unreadable',
             'unit': p.get('unit', ''),
-            'reference': p.get('reference_range', ''),
-            'status': p.get('status', 'High'),
+            'reference': p.get('reference_range', 'Not Provided'),
+            'status': p.get('status', 'Abnormal'),
+            'report_label': p.get('report_label'),
+            'label_source': p.get('label_source'),
             'what_it_does': p.get('meaning', {}).get('en', ''),
             'why_it_changed': p.get('guidance', {}).get('en', '')
         })
 
-    abnormal_bullets_en = "\n".join([f"• {p['name']}: {p['value']} {p['unit']} (Standard Safe Range: {p['reference_range']}) — {p['status']}" for p in abnormal_parameters])
-    abnormal_bullets_hi = "\n".join([f"• {p['name']}: {p['value']} {p['unit']} (सामान्य सीमा: {p['reference_range']}) — {p['status']}" for p in abnormal_parameters])
-    abnormal_bullets_mr = "\n".join([f"• {p['name']}: {p['value']} {p['unit']} (सुरक्षित संदर्भ मर्यादा: {p['reference_range']}) — {p['status']}" for p in abnormal_parameters])
+    def _fmt_abn_bullet(p, range_lbl, lang_code):
+        v = p.get('raw_value') if p.get('value') is None else p.get('value')
+        u = f" {p['unit']}" if p.get('unit') else ""
+        ref = p.get('reference_range')
+        ref_part = f" ({range_lbl}: {ref})" if ref and ref != 'Not Provided' else ""
+        lbl_part = f" [Report label: {p['report_label']}]" if p.get('report_label') else ""
+        guidance = (p.get('guidance') or {}).get(lang_code) or (p.get('guidance') or {}).get('en') or ''
+        return f"• {p['name']}: {v}{u}{ref_part} — {p['status']}{lbl_part}" + (f" ({guidance})" if guidance else "")
 
-    # Construct rich, multi-paragraph plain text explanations (NO # or raw markdown markers)
+    abnormal_bullets_en = "\n".join([_fmt_abn_bullet(p, "Reference", "en") for p in abnormal_parameters])
+    abnormal_bullets_hi = "\n".join([_fmt_abn_bullet(p, "सामान्य सीमा", "hi") for p in abnormal_parameters])
+    abnormal_bullets_mr = "\n".join([_fmt_abn_bullet(p, "संदर्भ मर्यादा", "mr") for p in abnormal_parameters])
+
+    verif_notice_en = ""
+    if verification_parameters:
+        vnames = ", ".join(p.get('name', 'Unknown Test') for p in verification_parameters)
+        verif_notice_en = f"\n\nManual Verification Required ({len(verification_parameters)} item(s)): {vnames} had unreadable value(s) or missing reference ranges on the report."
+
+    # Construct clear plain-language explanations grounded in extracted values
+    what_happened_en = "\n".join([
+        (p.get('guidance') or {}).get('en') or f"{p.get('name')} is flagged as {p.get('status')}."
+        for p in abnormal_parameters
+    ])
+    if verification_parameters:
+        what_happened_en += f"\n\nItems needing manual check: {', '.join(p.get('name', '') for p in verification_parameters)}."
+
     full_narrative_en = (
         f"CLINICAL SUMMARY: {condition_name}\n\n"
-        f"Primary Affected Body Part: {organ_display['en']}\n\n"
-        f"How This Organ Normally Works in Your Body:\n"
-        f"{organ_data['analogy']['en']}\n\n"
-        f"What Happened in Your Body:\n"
-        f"{organ_data['mechanism']['en']}\n\n"
-        f"Detected Parameter Deviations:\n"
-        f"{abnormal_bullets_en}\n\n"
-        f"Specialist Recommendation: Consult a certified {specialist} to discuss targeted therapeutic steps and confirm clinical progress."
+        f"Extracted Abnormal / Flagged Results ({len(abnormal_parameters)}):\n"
+        f"{abnormal_bullets_en}"
+        f"{verif_notice_en}\n\n"
+        f"Primary Affected Body System: {organ_display['en']}\n\n"
+        f"Specialist Recommendation: Consult a certified {specialist} to review these extracted laboratory results."
     )
 
     full_narrative_hi = (
         f"स्वास्थ्य विश्लेषण सारांश: {condition_name}\n\n"
         f"मुख्य प्रभावित अंग: {organ_display['hi']}\n\n"
-        f"यह अंग सामान्य रूप से कैसे काम करता है:\n"
-        f"{organ_data['analogy']['hi']}\n\n"
-        f"आपके शरीर में क्या हुआ है:\n"
-        f"{organ_data['mechanism']['hi']}\n\n"
-        f"परिवर्तित जांच मापदंड:\n"
+        f"रिपोर्ट से प्राप्त असामान्य मापदंड:\n"
         f"{abnormal_bullets_hi}\n\n"
         f"विशेषज्ञ डॉक्टर की सलाह: कृपया आगे के मार्गदर्शन और उचित उपचार के लिए {specialist} से परामर्श अवश्य लें।"
     )
@@ -2786,11 +2873,7 @@ def build_comprehensive_biomarker_explanation(
     full_narrative_mr = (
         f"आरोग्य विश्लेषण अहवाल: {condition_name}\n\n"
         f"नेमका बाधित अवयव: {organ_display['mr']}\n\n"
-        f"हा अवयव सामान्यतः कसा कार्य करतो:\n"
-        f"{organ_data['analogy']['mr']}\n\n"
-        f"तुमच्या शरीरात नेमके काय घडले:\n"
-        f"{organ_data['mechanism']['mr']}\n\n"
-        f"मर्यादेबाहेर गेलेले तपासणी घटक:\n"
+        f"अहवालातील मर्यादेबाहेरील / चिन्हांकित घटक:\n"
         f"{abnormal_bullets_mr}\n\n"
         f"डॉक्टरांचा सल्ला: कृपया पुढील योग्य उपचारांसाठी तज्ज्ञ {specialist} यांचा सल्ला घ्यावा."
     )
@@ -2806,7 +2889,7 @@ def build_comprehensive_biomarker_explanation(
             'status': 'action_recommended',
             'overview': full_narrative_en,
             'organ_analogy': organ_data['analogy']['en'],
-            'what_happened': organ_data['mechanism']['en'],
+            'what_happened': what_happened_en,
             'abnormal_findings': findings_list,
             'symptoms': organ_data['symptoms']['en'],
             'foods_to_eat': organ_data['foods_to_eat']['en'],
@@ -2869,6 +2952,7 @@ def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict
     }
     
     abnormal_parameters = []
+    verification_parameters = []
     condition_entries = []  # List of (organ, is_critical, label) so condition_name aligns with affected_organ
     high_critical = False
 
@@ -2878,56 +2962,64 @@ def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict
 
     for p in parameters:
         key = p.get('key', '')
-        val = p.get('value', 0)
-        status = p.get('status', 'Normal')
+        val = p.get('normalized_value') if p.get('normalized_value') is not None else p.get('value')
+        status = p.get('status', 'Verification Needed')
         organ = p.get('associated_organ', 'heart')
 
-        if status != 'Normal':
+        if p.get('needs_verification') or status in ('Verification Needed', 'Uncertain') or p.get('value') is None:
+            verification_parameters.append(p)
+
+        if status in ('High', 'Low', 'Abnormal', 'Positive', 'Reactive'):
             abnormal_parameters.append(p)
             weight = 2 if status in ['High', 'Low', 'Abnormal'] else 1
             if organ in organ_scores:
                 organ_scores[organ] += weight
 
-            # Critical threshold checks
-            if key == 'platelets' and val < 0.2:  # < 20,000 / cu mm
-                high_critical = True
-                _add_condition('liver', 'Critical Thrombocytopenia (Risk of spontaneous hemorrhage)', True)
-                organ_scores['liver'] += 10
-            elif key == 'hemoglobin' and val < 6.5:
-                high_critical = True
-                _add_condition('heart', 'Severe Life-Threatening Anemia', True)
-                organ_scores['heart'] += 10
-            elif key in ('glucose_fasting', 'glucose_pp', 'glucose_random') and val < 54:
-                high_critical = True
-                _add_condition('pancreas', 'Critical Hypoglycemia (Dangerously Low Blood Sugar)', True)
-                organ_scores['pancreas'] += 10
-            elif key in ('glucose_fasting', 'glucose_pp', 'glucose_random') and val > 250:
-                high_critical = True
-                _add_condition('pancreas', 'Severe Hyperglycemia / Diabetic Ketoacidosis Risk', True)
-                organ_scores['pancreas'] += 10
-            elif key == 'creatinine' and val > 3.5:
-                high_critical = True
-                _add_condition('kidneys', 'Severe Acute / Chronic Renal Impairment', True)
-                organ_scores['kidneys'] += 10
-            elif key == 'potassium' and (val >= 6.0 or val < 2.8):
-                high_critical = True
-                _add_condition('kidneys', 'Critical Electrolyte Imbalance (Hyperkalemia / Hypokalemia)', True)
-                organ_scores['kidneys'] += 10
-            elif key == 'sodium' and (val < 122 or val > 158):
-                high_critical = True
-                _add_condition('kidneys', 'Critical Sodium Imbalance (Severe Hyponatremia / Hypernatremia)', True)
-                organ_scores['kidneys'] += 10
-            elif key == 'troponin' and val > 0.04:
-                high_critical = True
-                _add_condition('heart', 'Acute Myocardial Injury / Troponin Elevation', True)
-                organ_scores['heart'] += 10
-            elif key == 'calcium' and val < 7.0:
-                high_critical = True
-                _add_condition('bones', 'Severe Hypocalcemia / Bone Mineral Crisis', True)
-                organ_scores['bones'] += 10
+            # Critical threshold checks (only when verified numeric value is available)
+            if val is not None:
+                if key == 'platelets' and val < 0.2:  # < 20,000 / cu mm
+                    high_critical = True
+                    _add_condition('liver', 'Critical Thrombocytopenia (Risk of spontaneous hemorrhage)', True)
+                    organ_scores['liver'] += 10
+                elif key == 'hemoglobin' and val < 6.5:
+                    high_critical = True
+                    _add_condition('heart', 'Severe Life-Threatening Anemia', True)
+                    organ_scores['heart'] += 10
+                elif key in ('glucose_fasting', 'glucose_pp', 'glucose_random') and val < 54:
+                    high_critical = True
+                    _add_condition('pancreas', 'Critical Hypoglycemia (Dangerously Low Blood Sugar)', True)
+                    organ_scores['pancreas'] += 10
+                elif key in ('glucose_fasting', 'glucose_pp', 'glucose_random') and val > 250:
+                    high_critical = True
+                    _add_condition('pancreas', 'Severe Hyperglycemia / Diabetic Ketoacidosis Risk', True)
+                    organ_scores['pancreas'] += 10
+                elif key == 'creatinine' and val > 3.5:
+                    high_critical = True
+                    _add_condition('kidneys', 'Severe Acute / Chronic Renal Impairment', True)
+                    organ_scores['kidneys'] += 10
+                elif key == 'potassium' and (val >= 6.0 or val < 2.8):
+                    high_critical = True
+                    _add_condition('kidneys', 'Critical Electrolyte Imbalance (Hyperkalemia / Hypokalemia)', True)
+                    organ_scores['kidneys'] += 10
+                elif key == 'sodium' and (val < 122 or val > 158):
+                    high_critical = True
+                    _add_condition('kidneys', 'Critical Sodium Imbalance (Severe Hyponatremia / Hypernatremia)', True)
+                    organ_scores['kidneys'] += 10
+                elif key == 'troponin' and val > 0.04:
+                    high_critical = True
+                    _add_condition('heart', 'Acute Myocardial Injury / Troponin Elevation', True)
+                    organ_scores['heart'] += 10
+                elif key == 'calcium' and val < 7.0:
+                    high_critical = True
+                    _add_condition('bones', 'Severe Hypocalcemia / Bone Mineral Crisis', True)
+                    organ_scores['bones'] += 10
 
             # Organ-specific, direction-aware conditions
-            if key in ['calcium', 'alkaline_phosphatase', 'vitamin_d', 'phosphorus']:
+            if status == 'Abnormal':
+                if organ in organ_scores:
+                    organ_scores[organ] += 3
+                _add_condition(organ, f"Abnormal {p.get('name', 'Lab Marker')} Reported")
+            elif key in ['calcium', 'alkaline_phosphatase', 'vitamin_d', 'phosphorus']:
                 organ_scores['bones'] += 3
                 cond_lbl = 'Hypercalcemia / Elevated Bone Mineral Turnover' if (key == 'calcium' and status == 'High') else 'Bone Mineral Deficiency / Altered Bone Turnover'
                 _add_condition('bones', cond_lbl)
@@ -3006,9 +3098,12 @@ def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict
 
     # Determine primary affected body part
     abnormal_count = len(abnormal_parameters)
+    verification_count = len(verification_parameters)
     best_organ = max(organ_scores, key=organ_scores.get)
     if organ_scores[best_organ] > 0:
         affected_organ = best_organ
+    elif abnormal_count == 0 and verification_count > 0:
+        affected_organ = 'general'
     elif len(parameters) > 0:
         affected_organ = parameters[0].get('associated_organ') or 'general'
     else:
@@ -3027,10 +3122,13 @@ def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict
             ordered_conditions.append(lbl)
     condition_candidates = ordered_conditions
 
-    # Severity decision
+    # Severity decision (never claim Normal when values are unreadable or missing reference ranges)
     if len(parameters) == 0:
         severity = 'Verification Needed'
         urgency = 'Image received. Select the scan type (e.g. X-Ray / Fracture) or confirm lab values in Quick Biomarker Entry.'
+    elif abnormal_count == 0 and verification_count > 0:
+        severity = 'Verification Needed'
+        urgency = f'{verification_count} test item(s) have unreadable values or missing reference ranges; manual verification required.'
     elif high_critical:
         severity = 'Critical'
         urgency = 'CRITICAL: Urgent physician evaluation required immediately'
@@ -3049,6 +3147,8 @@ def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict
 
     if len(parameters) == 0:
         condition_name = 'Report Received - Scan Type or Biomarker Entry Required'
+    elif abnormal_count == 0 and verification_count > 0:
+        condition_name = 'Laboratory Report Verification Needed'
     elif not condition_candidates:
         condition_name = 'Optimal Baseline Health Profile'
     else:
@@ -3058,11 +3158,15 @@ def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict
         )
         condition_name = f"{condition_candidates[0]} + {secondary_lbl}" if secondary_lbl else condition_candidates[0]
 
-    # Map specialist based on exact affected body part (never blame heart on empty/general docs)
-    if len(parameters) == 0 or affected_organ == 'general':
+    # Map specialist based on exact affected body part (never blame heart on empty/general/unverified docs)
+    if len(parameters) == 0 or affected_organ == 'general' or (abnormal_count == 0 and verification_count > 0):
         specialist = 'General Physician (Report Review)'
         qualification = 'MBBS or MD (General Medicine)'
-        reason = 'Automated text/biomarker extraction was limited for this image. Choose the X-Ray / body region or enter numeric values in Quick Entry.'
+        reason = (
+            'Manual verification of unreadable laboratory values or missing reference ranges is recommended against the original report.'
+            if verification_count > 0 else
+            'Automated text/biomarker extraction was limited for this image. Choose the X-Ray / body region or enter numeric values in Quick Entry.'
+        )
     elif affected_organ == 'bones':
         specialist = 'Orthopedic Surgeon / Bone Specialist'
         qualification = 'MBBS + MS (Orthopaedics) or DNB (Orthopaedics)'
@@ -3132,9 +3236,12 @@ def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict
     )
 
     primary_finding = (
-        f"Evaluated {len(parameters)} biomarkers in {display_organ['en']}: {abnormal_count} parameter(s) outside standard physiological intervals."
-        if len(parameters) > 0 else
-        "Document uploaded successfully; select an imaging modality / bone region or enter numeric test values in Quick Entry."
+        f"Evaluated {len(parameters)} lab test(s) ({abnormal_count} flagged High/Low/Abnormal, {verification_count} needing manual verification)."
+        if len(parameters) > 0 and verification_count > 0 else (
+            f"Evaluated {len(parameters)} biomarkers in {display_organ['en']}: {abnormal_count} parameter(s) outside standard physiological intervals."
+            if len(parameters) > 0 else
+            "Document uploaded successfully; select an imaging modality / bone region or enter numeric test values in Quick Entry."
+        )
     )
 
     return {
@@ -3149,6 +3256,7 @@ def analyze_blood_test(text: str, filename: str = "", manual_data: Optional[Dict
         'simple_explanation': simple_explanation,
         'comprehensive_explanation': comprehensive_explanation,
         'parameters': parameters,
+        'verification_items': verification_parameters,
         'multilingual_summary': multilingual_summary,
         'specialist_recommended': specialist,
         'specialist_qualification': qualification,
@@ -3345,25 +3453,48 @@ def process_medical_report(
             {
                 'name': p.get('name'),
                 'value': p.get('value'),
+                'raw_value': p.get('raw_value'),
                 'unit': p.get('unit'),
                 'reference_range': p.get('reference_range'),
                 'status': p.get('status'),
+                'report_label': p.get('report_label'),
+                'label_source': p.get('label_source'),
+                'needs_verification': bool(p.get('needs_verification')),
+                'verification_reason': p.get('verification_reason'),
             }
             for p in (result.get('parameters') or [])
         ],
+        'unreadable_or_uncertain': [
+            {
+                'name': p.get('name'),
+                'raw_value': p.get('raw_value'),
+                'unit': p.get('unit'),
+                'reference_range': p.get('reference_range'),
+                'reason': p.get('verification_reason'),
+            }
+            for p in (result.get('parameters') or [])
+            if p.get('needs_verification') or p.get('status') in ('Verification Needed', 'Uncertain') or p.get('value') is None
+        ],
         'has_original_text': bool(text and text.strip()),
     }
+    lab_uncertain_msgs = [
+        f"{p.get('name')}: {p.get('verification_reason')}"
+        for p in (result.get('parameters') or [])
+        if (p.get('needs_verification') or p.get('value') is None) and p.get('verification_reason')
+    ]
+    is_uncertain = bool(is_uncertain or lab_uncertain_msgs)
     result['ai_interpretation'] = {
         'label': 'AI-Generated Educational Summary (Not a Confirmed Medical Diagnosis)',
         'condition_hypothesis': result.get('condition_name'),
         'possible_abnormalities': [
-            f"{p.get('name')}: {p.get('value')} {p.get('unit')} ({p.get('status')})"
+            f"{p.get('name')}: {p.get('raw_value') if p.get('value') is None else p.get('value')} {p.get('unit') or ''} ({p.get('status')})".strip()
             for p in (result.get('parameters') or [])
-            if p.get('status') != 'Normal'
+            if p.get('status') in ('High', 'Low', 'Abnormal', 'Positive', 'Reactive')
         ] or [d.get('finding') for d in (result.get('pathological_details') or []) if d.get('status') not in ('Normal', None)],
         'uncertain_findings': (
-            result.get('validation', {}).get('warnings')
-            or ([result.get('primary_finding')] if 'verification' in sev_low else [])
+            list(result.get('validation', {}).get('warnings') or [])
+            + lab_uncertain_msgs
+            + ([result.get('primary_finding')] if 'verification' in sev_low and not lab_uncertain_msgs else [])
         ),
         'confidence_level': (
             (vision_result.get('confidence_label') if vision_ok else 'low')

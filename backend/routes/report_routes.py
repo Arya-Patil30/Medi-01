@@ -321,6 +321,7 @@ def upload_and_analyze_report(current_user):
         'extracted_report_data': analysis.get('extracted_report_data'),
         'ai_interpretation': analysis.get('ai_interpretation'),
         'uncertainty_and_safety': analysis.get('uncertainty_and_safety'),
+        'verification_items': analysis.get('verification_items', []),
         'specialist_qualification': analysis.get('specialist_qualification'),
         'specialist_reason': analysis.get('specialist_reason'),
         'urgency': analysis.get('urgency'),

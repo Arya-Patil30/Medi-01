@@ -101,7 +101,7 @@ MEDICAL_DICTIONARY = {
     'wbc': {
         'aliases': [
             'wbc', 'white blood cells', 'total leukocyte count', 'tlc', 'white blood cell count',
-            'leukocyte count', 'w.b.c.count', 'w.b.c.', 'wbccount', 'w.b.c', 'wbc.count',
+            'leukocyte count', 'w.b.c.count', 'w.b.c.', 'wbccount', 'w.b.c', 'wbc.count', 'w.bccount',
             'totalleukocytecount', 'total leukocytes', 'total leucocyte count', 'wbc count'
         ],
         'display_name': 'Total Leukocyte Count (WBC)',
@@ -1295,7 +1295,7 @@ def optimize_image_for_fast_ocr(img_input, max_dimension=1350):
 
         w, h = img.size
         if max(w, h) > max_dimension:
-            img.thumbnail((max_dimension, max_dimension), Image.Resampling.BILINEAR)
+            img.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
 
         if img.mode not in ('RGB', 'L'):
             img = img.convert('RGB')
@@ -1310,7 +1310,7 @@ def optimize_image_for_fast_ocr(img_input, max_dimension=1350):
             img = ImageOps.exif_transpose(img)
 
         buf = io.BytesIO()
-        img.save(buf, format='JPEG', quality=85)
+        img.save(buf, format='JPEG', quality=92)
         return buf.getvalue()
     except Exception:
         if isinstance(img_input, bytes):
@@ -1570,45 +1570,211 @@ def extract_text_from_file(file_path):
     return detail.get('text', '')
 
 
-def _extract_line_reference_bounds(line_lower):
-    """
-    Extracts printed biological reference range (low, high) from a lab row when available.
-    Returns (low, high, explicit_unit) or (None, None, explicit_unit).
-    """
-    unit_match = re.search(
-        r'\b(mg/dl|g/dl|u/l|iu/l|ng/ml|pg/ml|mcg/dl|uiu/ml|miu/l|mmol/l|umol/l|%|lakhs?/cu\s*mm|/cu\s*mm|cells/cumm|x?10\^[39]/[ul]|k/ul|mill/cumm|million/mcl|fl|pg|ratio|ml/min(?:/1\.73\s*m2)?)\b',
-        line_lower
-    )
-    explicit_unit = unit_match.group(1) if unit_match else None
+_LAB_UNIT_PATTERN = (
+    r'(?:mg/dl|g/dl|gms%|gm%|gm/dl|u/l|iu/l|ng/ml|pg/ml|mcg/dl|ug/dl|uiu/ml|miu/l|'
+    r'mmol/l|umol/l|µmol/l|mg/l|meq/l|lakhs?/cu\s*mm|cells/cumm|/cu\s*mm|/cumm|'
+    r'x?10\^[39]/(?:ul|µl|cumm|mm3|l)|x?10\*[39]/(?:ul|µl|cumm|mm3|l)|k/ul|mill/cumm|million/mcl|ml/min(?:/1\.73\s*m2)?|'
+    r'/hpf|mm/hr|ratio|fl|pg|seconds|sec|%)'
+)
 
-    # Ignore 25-OH / date patterns like 2026-12 or 12-02-2026
+_CLINICAL_DOCUMENT_CUES = (
+    'patient', 'laboratory', 'pathology', 'pathlabs', 'biochemistry', 'haematology', 'hematology',
+    'serum', 'plasma', 'blood', 'urine', 'hemoglobin', 'haemoglobin', 'glucose', 'creatinine',
+    'cholesterol', 'triglycerides', 'thyroid', 'tsh', 'bilirubin', 'sgpt', 'sgot', 'platelet',
+    'leukocyte', 'bio.ref', 'ref. interval', 'reference range', 'test name', 'observed'
+)
+
+_GUIDELINE_NOISE_PHRASES = (
+    'risk classification', 'borderline high', 'clinical significance', 'standardisation',
+    'desirable <', 'very good control', 'modratediabetic control', 'poordiabetic control',
+    'estimated mean blood', 'normal value:(reference for guideline)',
+    'according to ada', 'impaired fasting', 'impaired glucose tolerance', 'diabetes mellitus',
+    'pre-diabetes', 'very low glucose', 'very high glucose', 'the reference values for'
+)
+
+
+def _extract_line_status_label(line_text):
+    """
+    Extracts an explicit status flag printed on a lab report row (HIGH, LOW, NORMAL, ABNORMAL,
+    BORDERLINE, CRITICAL, POSITIVE/REACTIVE, [H]/[L]/[N]/[A], ↑/↓).
+    Ignores table-header phrases like 'Normal Range' or units like 'g/dL' / 'U/L'.
+    Returns (canonical_status, raw_label) or (None, None).
+    """
+    if not line_text:
+        return None, None
+
+    cleaned = line_text
+    # Remove column headers / boilerplate & biomarker-name words so they never masquerade as a result label
+    header_patterns = [
+        r'\bnormal\s+range\b',
+        r'\bnormal\s+value[s]?\b',
+        r'\bbiological\s+ref(?:erence)?(?:\s+interval|\s+range)?\b',
+        r'\breference\s+(?:range|interval|values?)\b',
+        r'\bref\.?\s*(?:range|interval)\b',
+        r'\bnormal\s+limits?\b',
+        r'\bstatus\s*:\s*final\b',
+        r'\breport\s+status\b',
+        r'\bc[- ]?reactive\s+protein\b',
+        r'\bhigh[- ]?sensitivity\b',
+        r'\bhigh[- ]?density\s+lipoprotein\b',
+        r'\blow[- ]?density\s+lipoprotein\b',
+        r'\bvery[- ]?low[- ]?density\b',
+        r'\bnormal\s+saline\b',
+    ]
+    for hpat in header_patterns:
+        cleaned = re.sub(hpat, ' ', cleaned, flags=re.IGNORECASE)
+
+    # Strip known laboratory units & abbreviations containing H/L/N/A before checking 1-letter flags
+    scrubbed_units = re.sub(_LAB_UNIT_PATTERN, ' ', cleaned, flags=re.IGNORECASE)
+    scrubbed_units = re.sub(r'\b(?:25-?oh|hba1c|hdlc?|ldlc?|vldl|mchc?|tsh|lh|fsh|hb|alt|ast|crp|hs-?crp)\b', ' ', scrubbed_units, flags=re.IGNORECASE)
+
+    # Check explicit multi-char / word labels in Clinical Priority order
+    label_specs = [
+        ('High', r'\b(?:critically?\s+high|critical\s+high|very\s+high|borderline\s+high|high|elevated|raised)\b'),
+        ('Low', r'\b(?:critically?\s+low|critical\s+low|very\s+low|borderline\s+low|low|decreased|reduced|deficient|insufficient)\b'),
+        ('Abnormal', r'\b(?:abnormal|out\s+of\s+range|deranged|flagged)\b'),
+        ('High', r'(?:\(\s*h\s*\)|\[\s*h\s*\]|↑)'),
+        ('Low', r'(?:\(\s*l\s*\)|\[\s*l\s*\]|↓)'),
+        ('Abnormal', r'(?:\(\s*a\s*\)|\[\s*a\s*\])'),
+        ('Normal', r'\b(?:within\s+normal\s+limits|within\s+reference(?:\s+range)?|normal|negative|non[- ]?reactive)\b'),
+        ('Normal', r'(?:\(\s*n\s*\)|\[\s*n\s*\])'),
+        ('Abnormal', r'\b(?:positive|reactive)\b'),
+    ]
+    for canonical, pat in label_specs:
+        src = scrubbed_units if r'\s*h\s*' in pat or r'\s*l\s*' in pat or r'\s*a\s*' in pat or r'\s*n\s*' in pat else cleaned
+        m = re.search(pat, src, flags=re.IGNORECASE)
+        if m:
+            return canonical, m.group(0).strip()
+
+    # Check standalone single-letter tabular status flag (e.g., "142  H  mg/dL" or "68 mg/dL L")
+    single_m = re.search(r'(?:^|[\s|/])([HLA])(?=$|[\s.,;:|/])', scrubbed_units)
+    if single_m:
+        letter = single_m.group(1).upper()
+        letter_map = {'H': ('High', 'H'), 'L': ('Low', 'L'), 'A': ('Abnormal', 'A')}
+        if letter in letter_map:
+            return letter_map[letter]
+
+    return None, None
+
+
+def _extract_printed_unit(text_segment):
+    """Extracts the printed unit from a lab row preserving original casing when present."""
+    if not text_segment:
+        return ''
+    m = re.search(_LAB_UNIT_PATTERN, text_segment, flags=re.IGNORECASE)
+    if not m:
+        return ''
+    raw_u = m.group(0).strip()
+    # Clean spacing inconsistencies from OCR like '/cu mm'
+    canon_map = {
+        'mg/dl': 'mg/dL', 'g/dl': 'g/dL', 'u/l': 'U/L', 'iu/l': 'IU/L',
+        'ng/ml': 'ng/mL', 'pg/ml': 'pg/mL', 'mcg/dl': 'mcg/dL', 'ug/dl': 'ug/dL',
+        'uiu/ml': 'uIU/mL', 'miu/l': 'mIU/L', 'mmol/l': 'mmol/L', 'umol/l': 'umol/L',
+        'mg/l': 'mg/L', 'meq/l': 'mEq/L', 'fl': 'fL', 'pg': 'pg', 'ratio': 'Ratio',
+    }
+    return canon_map.get(raw_u.lower(), raw_u)
+
+
+def _extract_line_reference_details(line_text):
+    """
+    Extracts printed biological reference bounds from a lab row without inventing unprinted bounds.
+    Supports:
+      - Two-sided ranges: '70.00 - 100.00', '4,000 - 11,000', '0.45 to 4.50'
+      - Upper-only bounds: '< 200', '<= 5.7', 'Up to 40', 'Desirable < 200'
+      - Lower-only bounds: '> 40', '>= 60'
+    Returns (low_ref, high_ref, explicit_unit, ref_display).
+    """
+    if not line_text:
+        return None, None, None, None
+    line_lower = line_text.lower()
+    explicit_unit = _extract_printed_unit(line_text) or None
+
+    # Ignore 25-OH / calendar dates like 2026-12-01, 05/09/2026, or age/year ranges like 2025-2026
     cleaned = re.sub(r'\b20\d{2}[-/]\d{1,2}(?:[-/]\d{1,2})?\b', ' ', line_lower)
-    cleaned = re.sub(r'\b\d{1,2}[-/]\d{1,2}[-/]20\d{2}\b', ' ', cleaned)
+    cleaned = re.sub(r'\b\d{1,2}[-/]\d{1,2}[-/](?:19|20)\d{2}\b', ' ', cleaned)
     cleaned = re.sub(r'\b25-?oh\b', ' ', cleaned)
 
-    rng_match = re.search(
-        r'(\d+(?:[\.,]\d+)?)\s*(?:[-–—~]|to)\s*(\d+(?:[\.,]\d+)?)',
-        cleaned
-    )
+    num_pat = r'(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:[.,][0-9]+)?)'
+    rng_match = re.search(rf'({num_pat})\s*(?:[-–—~]|to)\s*({num_pat})', cleaned)
     if rng_match:
         try:
-            lo = float(rng_match.group(1).replace(',', ''))
-            hi = float(rng_match.group(2).replace(',', ''))
-            if 0 <= lo < hi:
-                return lo, hi, explicit_unit
+            lo_raw = rng_match.group(1).replace(',', '')
+            hi_raw = rng_match.group(2).replace(',', '')
+            lo = float(lo_raw)
+            hi = float(hi_raw)
+            # Ignore calendar year spans (e.g. 2024 - 2026) when no unit is present
+            if 0 <= lo < hi and not (lo >= 1900 and hi >= 1900 and not explicit_unit):
+                return lo, hi, explicit_unit, f"{lo:g} - {hi:g}"
         except ValueError:
             pass
 
-    upper_match = re.search(r'(?:ref|normal|desirable|<|upto|up\s*to)\s*[<≤:]?\s*(\d+(?:[\.,]\d+)?)', cleaned)
-    if upper_match and ('<' in cleaned or 'upto' in cleaned or 'up to' in cleaned):
+    upper_match = re.search(rf'(?:ref(?:erence)?|normal|desirable|optimal|upto|up\s*to)?\s*(?:<|<=|≤)\s*({num_pat})', cleaned)
+    if not upper_match:
+        upper_match = re.search(rf'(?:upto|up\s*to)\s*[:=]?\s*({num_pat})', cleaned)
+    if upper_match:
         try:
             hi = float(upper_match.group(1).replace(',', ''))
             if hi > 0:
-                return 0.0, hi, explicit_unit
+                op = '<=' if ('<=' in upper_match.group(0) or '≤' in upper_match.group(0)) else '<'
+                return None, hi, explicit_unit, f"{op} {hi:g}"
         except ValueError:
             pass
 
-    return None, None, explicit_unit
+    lower_match = re.search(rf'(?:ref(?:erence)?|normal|desirable|optimal)?\s*(?:>|>=|≥)\s*({num_pat})', cleaned)
+    if lower_match:
+        try:
+            lo = float(lower_match.group(1).replace(',', ''))
+            if lo >= 0:
+                op = '>=' if ('>=' in lower_match.group(0) or '≥' in lower_match.group(0)) else '>'
+                return lo, None, explicit_unit, f"{op} {lo:g}"
+        except ValueError:
+            pass
+
+    return None, None, explicit_unit, None
+
+
+def _extract_line_reference_bounds(line_lower):
+    """Backward-compatible wrapper returning (low_ref, high_ref, explicit_unit)."""
+    lo, hi, unit, _disp = _extract_line_reference_details(line_lower)
+    return lo, hi, unit
+
+
+def _extract_unreadable_value_token(after_alias_raw):
+    """
+    Detects masked, missing, pending, or illegible result tokens on a lab row
+    (e.g. '***', '---', '???', 'N/A', 'Pending', 'Illegible', 'Unclear', '1O.x').
+    Returns a clean string token if detected, else None.
+    """
+    if not after_alias_raw:
+        return None
+    stripped = after_alias_raw.strip()
+    if not stripped:
+        return None
+
+    # Strip known leading separators / noise
+    stripped = re.sub(r'^(?:of\s*blood|level|value|result|status)?\s*[:=–\-\s]+', '', stripped, flags=re.IGNORECASE).strip()
+    if not stripped:
+        return None
+
+    explicit_pat = re.match(
+        r'^(\*{2,}|-{2,}|_{2,}|\?{1,}|\[(?:unreadable|illegible|unclear|pending|blurred|missing)[^\]]*\]|'
+        r'n/?a\b|pending\b|await(?:ing)?\b|unreadable\b|illegible\b|unclear\b|not\s+(?:clear|done|available|reported)\b|'
+        r'qns\b|hemoly[sz]ed\b|clotted\b)',
+        stripped,
+        flags=re.IGNORECASE,
+    )
+    if explicit_pat:
+        return explicit_pat.group(1).strip()
+
+    # Garbled mixed digit/letter OCR token right where a result number belongs (e.g. "I2.O?", "1O.x", "7#2")
+    first_tok = stripped.split()[0] if stripped.split() else ''
+    if re.search(r'\d', first_tok) and re.search(r'[?#@*!]|[A-Za-z]', first_tok):
+        # Ignore valid units attached cleanly to a number like "10.5g/dL"
+        if not re.match(rf'^[0-9.,]+{_LAB_UNIT_PATTERN}$', first_tok, flags=re.IGNORECASE):
+            if re.search(r'[?#@*!]', first_tok) or re.match(r'^(?:[OIl]\d|\d+[OIl]|[^0-9.,\s]*\d[^0-9.,\s]*)$', first_tok):
+                return first_tok
+
+    return None
 
 
 def _normalize_si_unit(param_key, val, line_lower):
@@ -1653,52 +1819,168 @@ def _infer_organ_for_custom_test(test_name):
     return 'heart', 'general'
 
 
-def _build_dynamic_param_entry(key, display_name, val, unit, low_ref, high_ref, category, organ, explicit_status=None):
-    """Builds a uniform multilingual biomarker dictionary entry for any standard or newly encountered test."""
-    if explicit_status in ('Low', 'High', 'Abnormal', 'Positive', 'Reactive', 'Normal'):
+def _evaluate_biomarker_status(
+    val,
+    low_ref,
+    high_ref,
+    *,
+    explicit_status=None,
+    raw_label=None,
+    raw_unreadable=None,
+    ref_display=None,
+):
+    """
+    Determines clinical status with strict evidence fidelity:
+      1. Preserve explicit labels printed on the original report (HIGH/LOW/NORMAL/ABNORMAL).
+      2. Only compare against reference bounds when reference bounds exist.
+      3. Never invent missing reference ranges or Normal/Abnormal labels; flag missing or
+         unreadable data as 'Verification Needed'.
+    """
+    if low_ref is not None and high_ref is not None:
+        ref_str = ref_display or f"{low_ref:g} - {high_ref:g}"
+    elif high_ref is not None:
+        ref_str = ref_display or f"< {high_ref:g}"
+    elif low_ref is not None:
+        ref_str = ref_display or f"> {low_ref:g}"
+    else:
+        ref_str = 'Not Provided'
+
+    if explicit_status in ('High', 'Low', 'Normal', 'Abnormal', 'Positive', 'Reactive'):
         status = explicit_status
-    elif low_ref is not None and high_ref is not None:
-        if val < low_ref:
+        label_source = 'report_printed'
+        needs_verification = val is None
+        verification_reason = (
+            f"Numeric value unreadable ('{raw_unreadable}'); preserved printed report label '{raw_label or status}'."
+            if val is None else None
+        )
+    elif val is None:
+        status = 'Verification Needed'
+        label_source = 'unreadable_value'
+        needs_verification = True
+        verification_reason = (
+            f"Result value could not be reliably read ('{raw_unreadable}'). Verify against original report."
+            if raw_unreadable else
+            "Result value could not be read from the report. Verify manually."
+        )
+    elif low_ref is not None or high_ref is not None:
+        label_source = 'reference_range_comparison'
+        needs_verification = False
+        verification_reason = None
+        if low_ref is not None and val < low_ref:
             status = 'Low'
-        elif val > high_ref:
+        elif high_ref is not None and val > high_ref:
             status = 'High'
         else:
             status = 'Normal'
     else:
-        status = 'Normal'
+        status = 'Verification Needed'
+        label_source = 'missing_reference'
+        needs_verification = True
+        verification_reason = "Reference range and status label were not printed for this test; manual check advised."
 
-    flag = 'normal' if status == 'Normal' else ('low' if status == 'Low' else 'high')
-    ref_str = f"{low_ref} - {high_ref}" if (low_ref is not None and high_ref is not None) else 'Lab Reference Pending'
+    flag = (
+        'normal' if status == 'Normal'
+        else ('low' if status == 'Low'
+              else ('uncertain' if status == 'Verification Needed' else 'high'))
+    )
+    return {
+        'status': status,
+        'flag': flag,
+        'reference_range': ref_str,
+        'report_label': raw_label,
+        'label_source': label_source,
+        'needs_verification': needs_verification,
+        'verification_reason': verification_reason,
+    }
+
+
+def _build_dynamic_param_entry(
+    key,
+    display_name,
+    val,
+    unit,
+    low_ref,
+    high_ref,
+    category,
+    organ,
+    explicit_status=None,
+    raw_label=None,
+    ref_display=None,
+    raw_unreadable=None,
+    force_ref_comparison=False,
+):
+    """Builds a uniform multilingual biomarker dictionary entry without inventing missing fields."""
+    eval_res = _evaluate_biomarker_status(
+        val,
+        low_ref,
+        high_ref,
+        explicit_status=explicit_status,
+        raw_label=raw_label,
+        raw_unreadable=raw_unreadable,
+        ref_display=ref_display,
+    )
+    status = eval_res['status']
+    ref_str = eval_res['reference_range']
+    unit_disp = unit or ''
+    val_txt = f"{val:g} {unit_disp}".strip() if val is not None else (raw_unreadable or 'Unreadable')
 
     if status == 'Normal':
-        advice_en = 'Within physiological reference limits.'
-        advice_hi = 'मानक संदर्भ सीमा के भीतर सुरक्षित स्थिति।'
-        advice_mr = 'प्रमाणित वैद्यकीय संदर्भ मर्यादेच्या आत सुरक्षित.'
+        advice_en = (
+            f"Marked NORMAL on the original report ({val_txt})."
+            if eval_res['label_source'] == 'report_printed'
+            else f"Value {val_txt} is within the report reference range ({ref_str})."
+        )
+        advice_hi = 'रिपोर्ट के अनुसार यह मान सामान्य सीमा में है।'
+        advice_mr = 'अहवालानुसार हे मूल्य सामान्य मर्यादेत आहे.'
     elif status == 'Low':
-        advice_en = f'{display_name} is below reference limits ({ref_str}); clinical review recommended.'
-        advice_hi = f'{display_name} सामान्य सीमा ({ref_str}) से कम पाया गया है; डॉक्टर से परामर्श लें।'
-        advice_mr = f'{display_name} हे प्रमाणित मर्यादेपेक्षा ({ref_str}) कमी आढळले आहे; डॉक्टरांचा सल्ला घ्या.'
+        if ref_str != 'Not Provided':
+            advice_en = f"{display_name} ({val_txt}) is marked LOW relative to reference range ({ref_str}); clinical review recommended."
+        else:
+            advice_en = f"{display_name} ({val_txt}) is marked LOW on the report; clinical review recommended."
+        advice_hi = f"{display_name} कम (LOW) पाया गया है; डॉक्टर से परामर्श लें।"
+        advice_mr = f"{display_name} कमी (LOW) आढळले आहे; डॉक्टरांचा सल्ला घ्या."
+    elif status == 'High':
+        if ref_str != 'Not Provided':
+            advice_en = f"{display_name} ({val_txt}) is marked HIGH relative to reference range ({ref_str}); physician correlation advised."
+        else:
+            advice_en = f"{display_name} ({val_txt}) is marked HIGH on the report; physician correlation advised."
+        advice_hi = f"{display_name} अधिक (HIGH) पाया गया है; डॉक्टर से परामर्श लें।"
+        advice_mr = f"{display_name} जास्त (HIGH) आढळले आहे; डॉक्टरांचा सल्ला घ्या."
+    elif status in ('Abnormal', 'Positive', 'Reactive'):
+        label_note = raw_label or status.upper()
+        if ref_str != 'Not Provided':
+            advice_en = f"{display_name} ({val_txt}) is marked {label_note} on the report (Ref: {ref_str}); discuss with your clinician."
+        else:
+            advice_en = f"{display_name} ({val_txt}) is marked {label_note} on the original report; discuss with your clinician."
+        advice_hi = f"{display_name} रिपोर्ट में असामान्य ({label_note}) चिह्नित है; डॉक्टर से परामर्श लें।"
+        advice_mr = f"{display_name} मूळ अहवालात असामान्य ({label_note}) दर्शवले आहे; डॉक्टरांचा सल्ला घ्या."
     else:
-        advice_en = f'{display_name} is above reference limits ({ref_str}); physician correlation advised.'
-        advice_hi = f'{display_name} सामान्य सीमा ({ref_str}) से अधिक पाया गया है; डॉक्टर से परामर्श लें।'
-        advice_mr = f'{display_name} हे प्रमाणित मर्यादेपेक्षा ({ref_str}) जास्त आढळले आहे; डॉक्टरांचा सल्ला घ्या.'
+        advice_en = eval_res['verification_reason'] or f"{display_name} ({val_txt}) requires manual verification against the original report."
+        advice_hi = f"{display_name} का मान या संदर्भ सीमा स्पष्ट नहीं है; कृपया मूल रिपोर्ट देखकर सत्यापित करें।"
+        advice_mr = f"{display_name} चे मूल्य किंवा संदर्भ मर्यादा अस्पष्ट आहे; कृपया मूळ अहवालावरून खात्री करा."
 
     return {
         'key': key,
         'name': display_name,
         'value': val,
-        'unit': unit or '',
+        'normalized_value': val,
+        'raw_value': raw_unreadable if val is None else (f"{val:g}" if isinstance(val, float) else str(val)),
+        'unit': unit_disp,
         'category': category,
         'associated_organ': organ,
         'low_ref': low_ref,
         'high_ref': high_ref,
         'reference_range': ref_str,
         'status': status,
-        'flag': flag,
+        'flag': eval_res['flag'],
+        'report_label': eval_res['report_label'],
+        'label_source': eval_res['label_source'],
+        'needs_verification': eval_res['needs_verification'],
+        'verification_reason': eval_res['verification_reason'],
         'meaning': {
-            'en': f'Evaluated clinical biomarker: {display_name}.',
-            'hi': f'परीक्षण किया गया क्लिनिकल मापदंड: {display_name}।',
-            'mr': f'तपासलेला वैद्यकीय घटक: {display_name}.'
+            'en': f'Extracted laboratory test: {display_name}.',
+            'hi': f'रिपोर्ट से प्राप्त परीक्षण: {display_name}।',
+            'mr': f'अहवालातून मिळालेली तपासणी: {display_name}.'
         },
         'guidance': {
             'en': advice_en,
@@ -1772,17 +2054,28 @@ def parse_medical_report_text(raw_text, manual_data=None):
         if k not in ordered_keys:
             ordered_keys.append(k)
 
+    has_clinical_context = any(cue in text_lower for cue in _CLINICAL_DOCUMENT_CUES)
+
     for param_key in ordered_keys:
         info = MEDICAL_DICTIONARY[param_key]
         found = False
+        from_manual_direct = False
         detected_val = None
+        norm_val = None
+        raw_unreadable = None
         line_low_ref = None
         line_high_ref = None
+        line_ref_display = None
+        line_unit = ''
+        line_explicit_status = None
+        line_raw_label = None
 
         # Check if direct value was supplied
         if param_key in direct_values:
             detected_val = direct_values[param_key]
+            norm_val = detected_val
             found = True
+            from_manual_direct = True
 
         # Check aliases in direct_values
         if not found:
@@ -1790,10 +2083,12 @@ def parse_medical_report_text(raw_text, manual_data=None):
                 clean_alias = alias.replace(' ', '_').replace('.', '').lower()
                 if clean_alias in direct_values:
                     detected_val = direct_values[clean_alias]
+                    norm_val = detected_val
                     found = True
+                    from_manual_direct = True
                     break
 
-        # Strategy 2: Line-by-line scanning with reference-range isolation & multi-line OCR handling
+        # Strategy 2: Line-by-line scanning with reference-range isolation, label preservation & unreadable handling
         if not found and lines:
             sorted_aliases = sorted(info['aliases'], key=len, reverse=True)
 
@@ -1801,13 +2096,7 @@ def parse_medical_report_text(raw_text, manual_data=None):
                 l_lower = line.lower().lstrip('%').strip()
 
                 # Ignore guideline interpretation tables (risk classifications, desirable, etc.)
-                if any(h in l_lower for h in [
-                    'risk classification', 'borderline high', 'clinical significance', 'standardisation',
-                    'desirable <', 'very good control', 'modratediabetic control', 'poordiabetic control',
-                    'estimated mean blood', 'normal value:(reference for guideline)',
-                    'according to ada', 'impaired fasting', 'impaired glucose tolerance', 'diabetes mellitus',
-                    'pre-diabetes', 'very low glucose', 'very high glucose', 'the reference values for'
-                ]):
+                if any(h in l_lower for h in _GUIDELINE_NOISE_PHRASES):
                     continue
 
                 # Guardrails to prevent cross-parameter contamination
@@ -1829,6 +2118,7 @@ def parse_medical_report_text(raw_text, manual_data=None):
                     continue
 
                 l_compact = re.sub(r'\s+', '', l_lower)
+                l_alnum = re.sub(r'[^a-z0-9]+', '', l_lower)
                 matched_alias = None
                 for alias in sorted_aliases:
                     if len(alias) <= 3:
@@ -1836,20 +2126,36 @@ def parse_medical_report_text(raw_text, manual_data=None):
                             matched_alias = alias
                             break
                     else:
-                        if alias in l_lower or alias.replace(' ', '') in l_compact:
+                        alias_clean = re.sub(r'[^a-z0-9]+', '', alias)
+                        if alias in l_lower or alias.replace(' ', '') in l_compact or (len(alias_clean) >= 5 and alias_clean in l_alnum):
                             matched_alias = alias
                             break
 
                 if matched_alias:
-                    # Capture line-level reference range before scrubbing (for lab-specific calibration)
-                    extracted_lo, extracted_hi, _ = _extract_line_reference_bounds(l_lower)
+                    # Preserve explicit printed status label & reference bounds BEFORE scrubbing
+                    exp_stat, exp_raw_lbl = _extract_line_status_label(line)
+                    extracted_lo, extracted_hi, printed_unit, printed_ref_disp = _extract_line_reference_details(line)
 
-                    # 1. Strip out reference range strings like "(Ref: 8.5 - 10.5)", "8.5 - 10.5", "150000-450000", "< 100", "> 50"
-                    scrubbed = re.sub(r'\(?\s*(?:ref|reference|normal|biological|standard|bio\.?\s*ref\.?)?\s*(?:range|interval|limits|values?)?[:.]?\s*\d+(?:[\.,]\d+)?\s*[-–—~to/]+\s*\d+(?:[\.,]\d+)?\s*(?:mg/dl|g/dl|u/l|iu/l|ng/ml|pg/ml|mcg/dl|%|mmol/l|umol/l|cells/cumm|/cumm)?\s*\)?', ' ', l_lower)
-                    scrubbed = re.sub(r'\b\d+(?:[\.,]\d+)?\s*[-–—~to/]+\s*\d+(?:[\.,]\d+)?\b', ' ', scrubbed)
-                    scrubbed = re.sub(r'\(?\s*(?:ref|reference|normal)?\.?\s*[<>=≤≥]\s*\d+(?:[\.,]\d+)?\s*(?:mg/dl|g/dl|u/l|ng/ml|pg/ml|%|umol/l|mmol/l)?\s*\)?', ' ', scrubbed)
+                    # 1. Strip out reference range strings so bounds are never mistaken for result values
+                    scrubbed = re.sub(
+                        r'\(?\s*(?:ref|reference|normal|biological|standard|bio\.?\s*ref\.?)?\s*'
+                        r'(?:range|interval|limits|values?)?[:.]?\s*'
+                        r'(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:[.,][0-9]+)?\s*[-–—~to/]+\s*'
+                        r'(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:[.,][0-9]+)?\s*'
+                        r'(?:mg/dl|g/dl|gms%|gm%|u/l|iu/l|ng/ml|pg/ml|mcg/dl|%|mmol/l|umol/l|cells/cumm|/cumm)?\s*\)?',
+                        ' ',
+                        l_lower,
+                    )
+                    scrubbed = re.sub(r'(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:[.,][0-9]+)?\s*[-–—~to/]+\s*(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:[.,][0-9]+)?', ' ', scrubbed)
+                    scrubbed = re.sub(
+                        r'\(?\s*(?:ref|reference|normal|desirable|optimal)?\.?\s*(?:<=|>=|<|>|≤|≥|upto|up\s*to)\s*[:=]?\s*'
+                        r'(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:[.,][0-9]+)?\s*'
+                        r'(?:mg/dl|g/dl|u/l|iu/l|ng/ml|pg/ml|%|umol/l|mmol/l|mg/l|ml/min)?\s*\)?',
+                        ' ',
+                        scrubbed,
+                    )
 
-                    # 2. Scrub parenthetical qualifiers that contain numbers like (25-OH), (2 hrs), (2 hours), (Method: ...)
+                    # 2. Scrub parenthetical qualifiers that contain numbers like (25-OH), (2 hrs), (Method: ...)
                     scrubbed = re.sub(r'\(\s*(?:25-?oh|25-?hydroxy|25\(oh\)d)\s*\)', ' ', scrubbed)
                     scrubbed = re.sub(r'\(\s*2\s*(?:hrs?|hours?)(?:\s*after\s*meal)?\s*\)', ' ', scrubbed)
                     scrubbed = re.sub(r'\(\s*glycated\s*hb\s*\)', ' ', scrubbed)
@@ -1862,35 +2168,48 @@ def parse_medical_report_text(raw_text, manual_data=None):
                     scrubbed = re.sub(r'\b2\s*(?:hrs?|hours?)\b', ' ', scrubbed)
                     scrubbed = re.sub(r'\b10\^[39]\b', ' ', scrubbed)
 
-                    # 3. Look for the first valid floating-point number after the alias position (space-insensitive)
-                    alias_flex_pat = r'\s*'.join(re.escape(ch) for ch in matched_alias.replace(' ', ''))
-                    alias_m = re.search(alias_flex_pat, scrubbed)
+                    # 3. Look for result value or explicit unreadable marker after the alias position
+                    alias_flex_pat = r'[\s._\-]*'.join(re.escape(ch) for ch in re.sub(r'[^a-z0-9]', '', matched_alias))
+                    alias_m = re.search(alias_flex_pat, scrubbed) if alias_flex_pat else None
                     if alias_m:
-                        after_alias = scrubbed[alias_m.end():]
+                        after_alias_raw = scrubbed[alias_m.end():]
                     else:
                         alias_pos = scrubbed.find(matched_alias)
-                        after_alias = scrubbed[alias_pos + len(matched_alias):] if alias_pos >= 0 else scrubbed
+                        after_alias_raw = scrubbed[alias_pos + len(matched_alias):] if alias_pos >= 0 else scrubbed
 
-                    # Remove non-value prefixes right after alias: dots, colons, words like 'of blood', status flags (*, High, Low)
-                    after_alias = re.sub(r'^(?:of\s*blood|level|value|plasma|serum|count|test)?\s*[:=–\-*.\s]+', '', after_alias)
-                    after_alias = re.sub(r'^(?:high|low|normal|abnormal|critical|borderline|[hl])\b\s*', '', after_alias)
+                    unreadable_tok = _extract_unreadable_value_token(after_alias_raw)
+
+                    # Remove leading label/prefix words before matching numeric result, WITHOUT discarding exp_stat
+                    after_alias = re.sub(r'^(?:of\s*blood|level|value|plasma|serum|count|test|result)?\s*[:=–\-*.\s]+', '', after_alias_raw)
+                    after_alias = re.sub(r'^(?:high|low|normal|abnormal|critical|borderline|elevated|decreased|[hla])\b\s*', '', after_alias)
                     after_alias = re.sub(r'^[.:=–\-*\s]+', '', after_alias)
 
-                    # Match number (including commas as decimals like 7,1 or thousands like 8,500)
-                    num_match = re.search(r'([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:[\.,][0-9]+)?)', after_alias)
+                    num_match = None if unreadable_tok else re.search(r'([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:[\.,][0-9]+)?)', after_alias)
 
-                    # If number wasn't found on the same line, check the next line (handles OCR column wrap)
+                    # Check next line only if neither numeric result nor unreadable token was found on same line
+                    combined_line = line
                     combined_line_lower = l_lower
-                    if (not num_match or not num_match.group(1)) and i + 1 < len(lines):
-                        next_line = lines[i + 1].lower()
-                        combined_line_lower = f"{l_lower} {next_line}"
-                        if extracted_lo is None:
-                            extracted_lo, extracted_hi, _ = _extract_line_reference_bounds(next_line)
-                        next_scrubbed = re.sub(r'\(?\s*(?:ref|reference|normal|biological)?\.?\s*(?:range|interval)?[:.]?\s*\d+(?:[\.,]\d+)?\s*[-–—~to/]+\s*\d+(?:[\.,]\d+)?\s*\)?', ' ', next_line)
-                        next_scrubbed = re.sub(r'\b\d+(?:[\.,]\d+)?\s*[-–—~to/]+\s*\d+(?:[\.,]\d+)?\b', ' ', next_scrubbed)
-                        next_scrubbed = re.sub(r'[<>=]\s*\d+(?:[\.,]\d+)?', ' ', next_scrubbed)
-                        next_scrubbed = re.sub(r'\(\s*(?:25-?oh|2\s*hrs?|plasma)\s*\)', ' ', next_scrubbed)
-                        num_match = re.search(r'^\s*[:=–\-*\s]*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:[\.,][0-9]+)?)', next_scrubbed)
+                    if not num_match and not unreadable_tok and i + 1 < len(lines):
+                        next_line_raw = lines[i + 1]
+                        next_line = next_line_raw.lower()
+                        # Do not cross into a completely different known test row on the next line
+                        looks_like_new_test = bool(re.match(r'^[a-z][a-z\s()/.-]{3,}[:=]', next_line))
+                        if not looks_like_new_test:
+                            combined_line = f"{line} {next_line_raw}"
+                            combined_line_lower = f"{l_lower} {next_line}"
+                            if not exp_stat:
+                                exp_stat, exp_raw_lbl = _extract_line_status_label(next_line_raw)
+                            if extracted_lo is None and extracted_hi is None:
+                                extracted_lo, extracted_hi, next_u, printed_ref_disp = _extract_line_reference_details(next_line_raw)
+                                if not printed_unit and next_u:
+                                    printed_unit = next_u
+                            next_scrubbed = re.sub(r'\(?\s*(?:ref|reference|normal|biological)?\.?\s*(?:range|interval)?[:.]?\s*\d+(?:[\.,]\d+)?\s*[-–—~to/]+\s*\d+(?:[\.,]\d+)?\s*\)?', ' ', next_line)
+                            next_scrubbed = re.sub(r'\b\d+(?:[\.,]\d+)?\s*[-–—~to/]+\s*\d+(?:[\.,]\d+)?\b', ' ', next_scrubbed)
+                            next_scrubbed = re.sub(r'[<>=≤≥]\s*\d+(?:[\.,]\d+)?', ' ', next_scrubbed)
+                            next_scrubbed = re.sub(r'\(\s*(?:25-?oh|2\s*hrs?|plasma)\s*\)', ' ', next_scrubbed)
+                            unreadable_tok = _extract_unreadable_value_token(next_scrubbed)
+                            if not unreadable_tok:
+                                num_match = re.search(r'^\s*[:=–\-*\s]*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:[\.,][0-9]+)?)', next_scrubbed)
 
                     if num_match and num_match.group(1):
                         raw_num = num_match.group(1).strip()
@@ -1904,23 +2223,35 @@ def parse_medical_report_text(raw_text, manual_data=None):
                             raw_num = raw_num.replace(',', '')
 
                         try:
-                            val = _normalize_si_unit(param_key, float(raw_num), combined_line_lower)
+                            raw_val = float(raw_num)
                             allow_zero = info['low_ref'] == 0.0
-                            if (val > 0) or (allow_zero and val >= 0):
-                                detected_val = val
-                                # Use line reference bounds only when compatible with converted unit scale
-                                if extracted_lo is not None and extracted_hi is not None:
-                                    ex_lo = _normalize_si_unit(param_key, extracted_lo, combined_line_lower)
-                                    ex_hi = _normalize_si_unit(param_key, extracted_hi, combined_line_lower)
-                                    if ex_hi >= info['low_ref'] * 0.25 and ex_lo <= info['high_ref'] * 4.0 and ex_lo < ex_hi:
-                                        line_low_ref, line_high_ref = round(ex_lo, 2), round(ex_hi, 2)
+                            if (raw_val > 0) or (allow_zero and raw_val >= 0):
+                                detected_val = raw_val
+                                norm_val = _normalize_si_unit(param_key, raw_val, combined_line_lower)
+                                line_low_ref = extracted_lo
+                                line_high_ref = extracted_hi
+                                line_ref_display = printed_ref_disp
+                                line_unit = printed_unit or ''
+                                line_explicit_status = exp_stat
+                                line_raw_label = exp_raw_lbl
                                 matched_line_indices.add(i)
                                 found = True
                                 break
                         except ValueError:
                             pass
+                    elif unreadable_tok:
+                        raw_unreadable = unreadable_tok
+                        line_low_ref = extracted_lo
+                        line_high_ref = extracted_hi
+                        line_ref_display = printed_ref_disp
+                        line_unit = printed_unit or ''
+                        line_explicit_status = exp_stat
+                        line_raw_label = exp_raw_lbl
+                        matched_line_indices.add(i)
+                        found = True
+                        break
 
-        # Strategy 3: Global regex fallback if line-by-line missed (allows linebreaks between alias & value)
+        # Strategy 3: Global regex fallback if line-by-line missed
         if not found and text_lower:
             sorted_aliases = sorted(info['aliases'], key=len, reverse=True)
             for alias in sorted_aliases:
@@ -1931,12 +2262,13 @@ def parse_medical_report_text(raw_text, manual_data=None):
                 pattern = rf'{alias_pat}[^\n]{{0,50}}?([0-9]{{1,3}}(?:,[0-9]{{3}})*(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?)'
                 match = re.search(pattern, text_lower)
                 if match:
-                    match_snippet = text_lower[max(0, match.start() - 25):min(len(text_lower), match.end() + 35)]
-                    if any(h in match_snippet for h in [
-                        'risk classification', 'borderline high', 'clinical significance', 'desirable <',
-                        'estimated mean blood', 'normal value:(reference', 'according to ada',
-                        'impaired fasting', 'impaired glucose', 'pre-diabetes', 'diabetes mellitus'
-                    ]):
+                    line_start = text_lower.rfind('\n', 0, match.start()) + 1
+                    line_end = text_lower.find('\n', match.end())
+                    if line_end == -1:
+                        line_end = len(text_lower)
+                    full_snippet = normalized_text[line_start:line_end]
+                    match_snippet = full_snippet.lower()
+                    if any(h in match_snippet for h in _GUIDELINE_NOISE_PHRASES):
                         continue
                     if param_key == 'hemoglobin' and any(x in match_snippet for x in ['hba1c', 'a1c', 'glycated', 'glycosylated']):
                         continue
@@ -1954,54 +2286,101 @@ def parse_medical_report_text(raw_text, manual_data=None):
                         continue
                     raw_num = match.group(1).replace(',', '')
                     try:
-                        val = _normalize_si_unit(param_key, float(raw_num), match_snippet)
-                        if param_key == 'vitamin_d' and val == 3.0:
+                        raw_val = float(raw_num)
+                        if param_key == 'vitamin_d' and raw_val == 3.0:
                             continue
-                        if param_key == 'glucose_pp' and val == 2.0:
+                        if param_key == 'glucose_pp' and raw_val == 2.0:
                             continue
                         allow_zero = info['low_ref'] == 0.0
-                        if (val > 0) or (allow_zero and val >= 0):
-                            detected_val = val
+                        if (raw_val > 0) or (allow_zero and raw_val >= 0):
+                            detected_val = raw_val
+                            norm_val = _normalize_si_unit(param_key, raw_val, match_snippet)
+                            line_explicit_status, line_raw_label = _extract_line_status_label(full_snippet)
+                            line_low_ref, line_high_ref, u_hint, line_ref_display = _extract_line_reference_details(full_snippet)
+                            line_unit = u_hint or ''
                             found = True
                             break
                     except ValueError:
                         continue
 
-        if found and detected_val is not None:
-            active_low = line_low_ref if line_low_ref is not None else info['low_ref']
-            active_high = line_high_ref if line_high_ref is not None else info['high_ref']
-
-            if detected_val < active_low:
-                status = 'Low'
-                flag = 'low'
-                advice_en = info.get('low_advice_en', f"Below reference interval ({active_low} - {active_high}).")
-                advice_hi = info.get('low_advice_hi', f"सामान्य सीमा ({active_low} - {active_high}) से कम।")
-                advice_mr = info.get('low_advice_mr', f"संदर्भ मर्यादेपेक्षा ({active_low} - {active_high}) कमी.")
-            elif detected_val > active_high:
-                status = 'High'
-                flag = 'high'
-                advice_en = info.get('high_advice_en', f"Above reference interval ({active_low} - {active_high}).")
-                advice_hi = info.get('high_advice_hi', f"सामान्य सीमा ({active_low} - {active_high}) से अधिक।")
-                advice_mr = info.get('high_advice_mr', f"संदर्भ मर्यादेपेक्षा ({active_low} - {active_high}) जास्त.")
+        if found:
+            if from_manual_direct:
+                active_low = info['low_ref']
+                active_high = info['high_ref']
+                active_unit = info['unit']
+                active_ref_disp = f"{active_low:g} - {active_high:g}"
             else:
-                status = 'Normal'
-                flag = 'normal'
-                advice_en = 'Within standard biological reference intervals.'
-                advice_hi = 'मानक जैविक संदर्भ सीमा के भीतर सुरक्षित स्थिति।'
-                advice_mr = 'प्रमाणित वैद्यकीय संदर्भ मर्यादेच्या आत सुरक्षित.'
+                active_low = line_low_ref
+                active_high = line_high_ref
+                active_unit = line_unit  # Preserve printed unit; never invent unprinted unit
+                active_ref_disp = line_ref_display
+
+            eval_res = _evaluate_biomarker_status(
+                detected_val,
+                active_low,
+                active_high,
+                explicit_status=line_explicit_status,
+                raw_label=line_raw_label,
+                raw_unreadable=raw_unreadable,
+                ref_display=active_ref_disp,
+            )
+            status = eval_res['status']
+            flag = eval_res['flag']
+            ref_str = eval_res['reference_range']
+
+            if status == 'Low':
+                if ref_str != 'Not Provided':
+                    advice_en = f"{info['display_name']} is {detected_val if detected_val is not None else raw_unreadable} {active_unit} (marked LOW; reference: {ref_str}). Consult a clinician."
+                else:
+                    advice_en = f"{info['display_name']} is marked LOW on the report ({detected_val if detected_val is not None else raw_unreadable} {active_unit}). Consult a clinician."
+                advice_hi = info.get('low_advice_hi', f"सामान्य सीमा ({ref_str}) से कम।")
+                advice_mr = info.get('low_advice_mr', f"संदर्भ मर्यादेपेक्षा ({ref_str}) कमी.")
+                if from_manual_direct or active_low is not None:
+                    advice_en = f"{info.get('low_advice_en', '')} (Extracted: {detected_val if detected_val is not None else raw_unreadable} {active_unit}, Ref: {ref_str}).".strip()
+            elif status == 'High':
+                if from_manual_direct or active_high is not None:
+                    advice_en = f"{info.get('high_advice_en', '')} (Extracted: {detected_val if detected_val is not None else raw_unreadable} {active_unit}, Ref: {ref_str}).".strip()
+                else:
+                    advice_en = f"{info['display_name']} is marked HIGH on the report ({detected_val if detected_val is not None else raw_unreadable} {active_unit}). Consult a clinician."
+                advice_hi = info.get('high_advice_hi', f"सामान्य सीमा ({ref_str}) से अधिक।")
+                advice_mr = info.get('high_advice_mr', f"संदर्भ मर्यादेपेक्षा ({ref_str}) जास्त.")
+            elif status in ('Abnormal', 'Positive', 'Reactive'):
+                lbl_txt = line_raw_label or status.upper()
+                val_txt = f"{detected_val} {active_unit}".strip() if detected_val is not None else (raw_unreadable or 'Unreadable')
+                advice_en = f"{info['display_name']} ({val_txt}) is marked {lbl_txt} on the report" + (f" (Ref: {ref_str})." if ref_str != 'Not Provided' else '.')
+                advice_hi = f"{info['display_name']} रिपोर्ट में {lbl_txt} (असामान्य) चिह्नित है; डॉक्टर से परामर्श लें।"
+                advice_mr = f"{info['display_name']} अहवालात {lbl_txt} (असामान्य) नमूद आहे; डॉक्टरांचा सल्ला घ्या."
+            elif status == 'Normal':
+                advice_en = (
+                    f"Marked {line_raw_label or 'NORMAL'} on the original report."
+                    if eval_res['label_source'] == 'report_printed'
+                    else f"Within the report reference range ({ref_str})."
+                )
+                advice_hi = 'रिपोर्ट के अनुसार मानक संदर्भ सीमा के भीतर सुरक्षित स्थिति।'
+                advice_mr = 'अहवालानुसार प्रमाणित वैद्यकीय संदर्भ मर्यादेच्या आत सुरक्षित.'
+            else:
+                advice_en = eval_res['verification_reason'] or 'Manual verification against the original report is recommended.'
+                advice_hi = 'इस जांच का मान या संदर्भ सीमा स्पष्ट नहीं है; कृपया मूल रिपोर्ट से सत्यापित करें।'
+                advice_mr = 'या चाचणीचे मूल्य किंवा संदर्भ मर्यादा स्पष्ट नाही; कृपया मूळ अहवालावरून खात्री करा.'
 
             detected_parameters.append({
                 'key': param_key,
                 'name': info['display_name'],
                 'value': detected_val,
-                'unit': info['unit'],
+                'normalized_value': norm_val,
+                'raw_value': raw_unreadable if detected_val is None else (f"{detected_val:g}" if isinstance(detected_val, float) else str(detected_val)),
+                'unit': active_unit,
                 'category': info.get('category', 'general'),
                 'associated_organ': info.get('associated_organ', 'heart'),
                 'low_ref': active_low,
                 'high_ref': active_high,
-                'reference_range': f"{active_low} - {active_high}",
+                'reference_range': ref_str,
                 'status': status,
                 'flag': flag,
+                'report_label': eval_res['report_label'],
+                'label_source': eval_res['label_source'],
+                'needs_verification': eval_res['needs_verification'],
+                'verification_reason': eval_res['verification_reason'],
                 'meaning': {
                     'en': info['meaning_en'],
                     'hi': info['meaning_hi'],
@@ -2060,17 +2439,21 @@ def parse_medical_report_text(raw_text, manual_data=None):
         'seat no', 'prn', 'ram', 'rom', 'cpu', 'gpu', 'ssd', 'hdd', 'port', 'http', 'https',
         'isbn', 'issn', 'serial', 'invoice', 'receipt', 'amount', 'discount', 'price', 'gst',
         'subtotal', 'copyright', 'license', 'abstract', 'introduction', 'conclusion',
-        'methodology', 'architecture', 'references', 'b.tech', 'b.e.', 'm.tech'
+        'methodology', 'architecture', 'references', 'b.tech', 'b.e.', 'm.tech',
+        'localhost', 'qsearch', 'watchlist', 'profile power', 'github', 'vercel', 'render', 'eng in'
     )
     SKIP_LABEL_EXACT = {
         'normal', 'high', 'low', 'abnormal', 'borderline', 'desirable', 'optimal', 'diabetes',
         'pre-diabetes', 'prediabetes', 'male', 'female', 'yrs', 'years', 'reg', 'reg.no', 'age', 'sex',
-        'ram', 'rom', 'cpu', 'gpu', 'ssd', 'hdd', 'step', 'part', 'unit', 'item', 'code', 'year'
+        'ram', 'rom', 'cpu', 'gpu', 'ssd', 'hdd', 'step', 'part', 'unit', 'item', 'code', 'year',
+        'localhost', 'qsearch', 'watchlist', 'communication'
     }
     NON_MEDICAL_UNITS = {
         'gb', 'mb', 'kb', 'tb', 'ghz', 'mhz', 'hz', 'px', 'dpi', 'fps', 'rs', 'inr', 'usd',
-        'yrs', 'year', 'years', 'ver', 'v', 'sec', 'mins', 'min', 'hrs', 'hr', 'km', 'cm', 'mm'
+        'yrs', 'year', 'years', 'ver', 'v', 'sec', 'mins', 'min', 'hrs', 'hr', 'km', 'cm', 'mm',
+        'mg', 'tab', 'tabs', 'tablet', 'tablets', 'cap', 'caps', 'capsule', 'capsules', 'days', 'weeks', 'months'
     }
+    PROSE_WORDS = {'is', 'was', 'were', 'are', 'has', 'have', 'had', 'the', 'this', 'that', 'with', 'from', 'into', 'than', 'about', 'after', 'before', 'during'}
     for i, line in enumerate(lines):
         if i in matched_line_indices:
             continue
@@ -2079,15 +2462,22 @@ def parse_medical_report_text(raw_text, manual_data=None):
             continue
 
         row_m = re.match(
-            r'^([A-Za-z][A-Za-z0-9\s\-\.\(\)/+]{2,45}?)\s*(?:[:=]|\s{2,}|\t)\s*'
-            r'([0-9]+(?:\.[0-9]+)?)(?!\s*[-–/]\s*[0-9])\s*([A-Za-z%/^0-9\.\*]{0,18})?(.*)$',
-            line.strip()
+            r'^([A-Za-z][A-Za-z0-9\s\-\.\(\)/+]{2,45}?)\s*(?:[:=]|\s+)\s*'
+            r'(?:(?:HIGH|LOW|NORMAL|ABNORMAL|CRITICAL|BORDERLINE|\[?[HLA]\]?)\s+)?'
+            r'([0-9]+(?:\.[0-9]+)?|\*{2,}|-{2,}|_{2,}|\?{1,}|N/?A|Pending|Unreadable|Illegible|Unclear|[OIl0-9]+[?#@*!]+[A-Za-z0-9?#@*!]*)'
+            r'(?!\s*[-–/]\s*[0-9])\s*([A-Za-z%/^0-9\.\*]{0,18})?(.*)$',
+            line.strip(),
+            flags=re.IGNORECASE,
         )
         if not row_m:
             continue
 
         raw_name = row_m.group(1).strip(' :-.\t')
         raw_name_lower = raw_name.lower()
+        name_words = raw_name_lower.split()
+        has_explicit_delim = bool(re.search(r'[:=]|\s{2,}|\t', line.strip()[:len(row_m.group(1)) + 4]))
+        if not has_explicit_delim and any(pw in PROSE_WORDS for pw in name_words):
+            continue
         if (
             not raw_name
             or len(raw_name) < 2
@@ -2097,66 +2487,83 @@ def parse_medical_report_text(raw_text, manual_data=None):
         ):
             continue
         # Ensure label isn't purely generic sentence prose (>6 words)
-        if len(raw_name.split()) > 6:
+        if len(name_words) > 6:
             continue
 
+        raw_val_tok = (row_m.group(2) or '').strip()
+        dval = None
+        dyn_unreadable = None
         try:
-            dval = float(row_m.group(2))
+            dval = float(raw_val_tok)
         except ValueError:
-            continue
+            dyn_unreadable = raw_val_tok
+
         dunit = (row_m.group(3) or '').strip()
-        if re.match(r'^[\d\.\-\–/]+$', dunit):
+        if re.match(r'^[\d\.\-\–/*]+$', dunit):
             dunit = ''
         if dunit.lower() in NON_MEDICAL_UNITS:
             continue
-        tail_lower = (row_m.group(4) or '').lower()
-        lo_ref, hi_ref, unit_hint = _extract_line_reference_bounds(f"{row_m.group(3) or ''} {tail_lower}")
+        if dunit.lower() in ('normal', 'high', 'low', 'abnormal', 'positive', 'reactive', 'negative'):
+            # If the regex placed the status word into group 3 (right after value), keep unit blank and include in tail
+            tail_raw = f"{dunit} {row_m.group(4) or ''}"
+            dunit = ''
+        else:
+            tail_raw = row_m.group(4) or ''
+
+        lo_ref, hi_ref, unit_hint, ref_disp = _extract_line_reference_details(f"{dunit} {tail_raw}")
         if not dunit and unit_hint:
             dunit = unit_hint
-        # Reject four-digit calendar year ranges (e.g., 2024 - 2026) mistaken for lab reference intervals
         if hi_ref is not None and hi_ref >= 1900 and not unit_hint:
-            lo_ref, hi_ref = None, None
+            lo_ref, hi_ref, ref_disp = None, None, None
 
-        exp_status = None
-        if re.search(r'\b(high|elevated)\b|\(h\)', tail_lower):
-            exp_status = 'High'
-        elif re.search(r'\b(low|decreased)\b|\(l\)', tail_lower):
-            exp_status = 'Low'
-        elif re.search(r'\b(abnormal|positive|reactive)\b', tail_lower):
-            exp_status = 'Abnormal'
-        elif re.search(r'\bnormal\b', tail_lower):
-            exp_status = 'Normal'
+        exp_status, raw_label = _extract_line_status_label(line)
 
-        # Require a clinical unit, validated biological reference bounds, or an explicit clinical status flag
-        if not (dunit or (lo_ref is not None and hi_ref is not None) or exp_status):
+        # Require a clinical unit, validated biological reference bounds, explicit clinical status, or unreadable marker with clinical context
+        if not (dunit or lo_ref is not None or hi_ref is not None or exp_status or (dyn_unreadable and has_clinical_context)):
+            continue
+        if dunit == '%' and not (lo_ref is not None or hi_ref is not None or exp_status or has_clinical_context):
             continue
 
         organ, cat = _infer_organ_for_custom_test(raw_name)
         ckey = re.sub(r'[^a-z0-9]+', '_', raw_name.lower()).strip('_') or f'param_{i}'
         detected_parameters.append(
-            _build_dynamic_param_entry(ckey, raw_name, dval, dunit, lo_ref, hi_ref, cat, organ, explicit_status=exp_status)
+            _build_dynamic_param_entry(
+                ckey,
+                raw_name,
+                dval,
+                dunit,
+                lo_ref,
+                hi_ref,
+                cat,
+                organ,
+                explicit_status=exp_status,
+                raw_label=raw_label,
+                ref_display=ref_disp,
+                raw_unreadable=dyn_unreadable,
+            )
         )
         seen_custom_names.add(raw_name.lower())
 
     # Generate Multilingual Summaries
-    abnormal_count = sum(1 for p in detected_parameters if p['status'] != 'Normal')
-    normal_count = len(detected_parameters) - abnormal_count
+    abnormal_count = sum(1 for p in detected_parameters if p['status'] in ('High', 'Low', 'Abnormal', 'Positive', 'Reactive'))
+    verification_count = sum(1 for p in detected_parameters if p.get('needs_verification') or p['status'] == 'Verification Needed')
+    normal_count = len(detected_parameters) - abnormal_count - verification_count
 
     if detected_parameters:
         summary_en = (
-            f"Successfully analyzed {len(detected_parameters)} clinical biomarkers. "
-            f"{normal_count} are within optimal biological range, while {abnormal_count} parameter(s) show clinical variance. "
-            "Review highlighted organs and recommendations below."
+            f"Extracted {len(detected_parameters)} laboratory test result(s): "
+            f"{normal_count} normal, {abnormal_count} outside range/flagged, "
+            f"and {verification_count} needing manual verification."
         )
         summary_hi = (
-            f"सफलतापूर्वक कुल {len(detected_parameters)} रक्त मापदंडों का विश्लेषण किया गया। "
-            f"{normal_count} सामान्य सीमा में हैं, जबकि {abnormal_count} मापदंडों में असंतुलन देखा गया है। "
-            "नीचे दिए गए प्रभावित अंगों और विवरण को अपने डॉक्टर के साथ अवश्य साझा करें।"
+            f"रिपोर्ट से कुल {len(detected_parameters)} जांच परिणाम पढ़े गए: "
+            f"{normal_count} सामान्य, {abnormal_count} असामान्य (High/Low/Abnormal), "
+            f"और {verification_count} सत्यापन हेतु चिह्नित।"
         )
         summary_mr = (
-            f"एकूण {len(detected_parameters)} रक्त तपासणी घटकांचे विश्लेषण अचूकपणे केले गेले. "
-            f"{normal_count} प्रमाण सामान्य मर्यादेत आहेत, तर {abnormal_count} घटकांचे प्रमाण मर्यादेबाहेर आढळले आहे. "
-            "संबंधित अवयव आणि सविस्तर मार्गदर्शनासाठी खालील माहिती पहा."
+            f"अहवालातून एकूण {len(detected_parameters)} तपासणी घटक वाचले गेले: "
+            f"{normal_count} सामान्य, {abnormal_count} असामान्य (High/Low/Abnormal), "
+            f"आणि {verification_count} पडताळणीसाठी चिन्हांकित."
         )
     else:
         summary_en = (
@@ -2175,6 +2582,7 @@ def parse_medical_report_text(raw_text, manual_data=None):
         'hi': summary_hi,
         'mr': summary_mr,
         'abnormal_count': abnormal_count,
+        'verification_count': verification_count,
         'total_count': len(detected_parameters)
     }
 

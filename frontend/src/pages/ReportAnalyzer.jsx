@@ -356,7 +356,12 @@ export default function ReportAnalyzer() {
     });
     if (Array.isArray(analysisResult.parameters) && analysisResult.parameters.length > 0) {
       analysisResult.parameters.forEach(p => {
-        lines.push(`- ${p.name}: ${p.value} ${p.unit || ''} (Ref: ${p.reference_range || 'N/A'}) [${p.status}]`);
+        const displayVal = p.value !== null && p.value !== undefined && p.value !== ''
+          ? p.value
+          : (p.raw_value || 'Unreadable');
+        const labelNote = p.report_label ? ` | Report Label: ${p.report_label}` : '';
+        const verifNote = p.needs_verification ? ' | MANUAL VERIFICATION REQUIRED' : '';
+        lines.push(`- ${p.name}: ${displayVal} ${p.unit || ''} (Ref: ${p.reference_range || 'Not Provided'}) [${p.status}${labelNote}${verifNote}]`);
       });
     } else {
       lines.push('- No structured numerical lab biomarkers extracted.');
@@ -2069,35 +2074,142 @@ export default function ReportAnalyzer() {
               ))}
             </div>
 
-            {/* Extracted Biomarkers Grid with Linear Range Bars */}
-            <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm space-y-4">
-              <h3 className="font-black text-base text-slate-900">
-                {language === 'mr' ? 'तपासणी केलेले घटक व मूल्ये' : language === 'hi' ? 'जांच किए गए पैरामीटर्स एवं सीमा' : 'Biomarkers & Visual Reference Intervals'}
-              </h3>
+            {/* Extracted Laboratory Results Table + Biomarkers Grid */}
+            <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <h3 className="font-black text-base text-slate-900">
+                  {language === 'mr' ? 'तपासणी केलेले घटक व मूल्ये' : language === 'hi' ? 'जांच किए गए पैरामीटर्स एवं सीमा' : 'Extracted Laboratory Results & Visual Reference Intervals'}
+                </h3>
+                <span className="text-xs font-semibold text-slate-500">
+                  {filteredParameters.length} {tr('extracted items', 'निकाले गए मान', 'तपासलेले घटक')}
+                </span>
+              </div>
+
+              {filteredParameters.some(p => p.needs_verification || String(p.status || '').toLowerCase().includes('verification')) && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-bold block">
+                      {tr('Manual Verification Recommended for Highlighted Rows', 'चिह्नित मानों का मैन्युअल सत्यापन आवश्यक है', 'चिन्हांकित मूल्यांची प्रत्यक्ष पडताळणी आवश्यक आहे')}
+                    </span>
+                    <span>
+                      {tr(
+                        'One or more results had unreadable/non-numeric values or lacked a reference range and abnormality label in the source report. Please verify directly against your original lab report.',
+                        'एक या अधिक परीक्षणों का मान स्पष्ट नहीं है या मूल रिपोर्ट में संदर्भ सीमा/स्थिति दर्ज नहीं है। कृपया मूल रिपोर्ट से मिलान करें।',
+                        'एक किंवा अधिक चाचण्यांचे मूल्य अस्पष्ट आहे किंवा मूळ अहवालात संदर्भ मर्यादा/स्थिती दिलेली नाही. कृपया मूळ अहवालाशी पडताळणी करा.'
+                      )}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Structured Extracted Results Table */}
+              <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                <table className="w-full text-left text-xs sm:text-sm border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[11px] tracking-wide">
+                      <th className="py-3 px-3.5">{tr('Test Name', 'जांच का नाम', 'चाचणीचे नाव')}</th>
+                      <th className="py-3 px-3.5">{tr('Value', 'मान', 'मूल्य')}</th>
+                      <th className="py-3 px-3.5">{tr('Unit', 'इकाई', 'एकक')}</th>
+                      <th className="py-3 px-3.5">{tr('Reference Range', 'सामान्य सीमा', 'संदर्भ मर्यादा')}</th>
+                      <th className="py-3 px-3.5">{tr('Report Label / Status', 'रिपोर्ट लेबल / स्थिति', 'अहवाल लेबल / स्थिती')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredParameters.map((param, idx) => {
+                      const statusLower = String(param.status || '').toLowerCase();
+                      const isNormal = statusLower === 'normal';
+                      const isHigh = statusLower === 'high' || statusLower === 'critical high';
+                      const isLow = statusLower === 'low' || statusLower === 'critical low';
+                      const isAbnormal = statusLower === 'abnormal';
+                      const isVerification = Boolean(param.needs_verification) || statusLower.includes('verification');
+                      const displayVal = param.value !== null && param.value !== undefined && param.value !== ''
+                        ? param.value
+                        : (param.raw_value || tr('Unreadable', 'अपठनीय', 'वाचता येत नाही'));
+
+                      return (
+                        <tr key={`row-${idx}`} className={isVerification ? 'bg-amber-50/40' : isHigh || isAbnormal ? 'bg-rose-50/30' : isLow ? 'bg-amber-50/25' : 'hover:bg-slate-50/70'}>
+                          <td className="py-2.5 px-3.5 font-bold text-slate-900">
+                            {param.name}
+                            {param.verification_reason && (
+                              <span className="block text-[11px] font-normal text-amber-700 mt-0.5">{param.verification_reason}</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3.5 font-mono font-bold text-slate-800">
+                            {displayVal}
+                          </td>
+                          <td className="py-2.5 px-3.5 text-slate-600">
+                            {param.unit || '—'}
+                          </td>
+                          <td className="py-2.5 px-3.5 text-slate-600 text-xs">
+                            {param.reference_range || tr('Not Provided', 'उपलब्ध नहीं', 'दिलेले नाही')}
+                          </td>
+                          <td className="py-2.5 px-3.5">
+                            <span className={`inline-flex items-center gap-1 text-xs font-black px-2.5 py-0.5 rounded-full ${
+                              isVerification
+                                ? 'bg-slate-200 text-slate-800'
+                                : isNormal
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : isHigh || isAbnormal
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}>
+                              {translateTerm(param.status, language)}
+                            </span>
+                            {param.report_label && (
+                              <span className="block text-[10px] font-semibold text-slate-500 mt-0.5">
+                                {tr('Printed:', 'रिपोर्ट पर दर्ज:', 'मूळ लेबल:')} {param.report_label}
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {filteredParameters.map((param, idx) => {
-                  const isNormal = param.status === 'Normal';
-                  const isHigh = param.status === 'High';
-                  const isLow = param.status === 'Low';
+                  const statusLower = String(param.status || '').toLowerCase();
+                  const isNormal = statusLower === 'normal';
+                  const isHigh = statusLower === 'high' || statusLower === 'critical high';
+                  const isLow = statusLower === 'low' || statusLower === 'critical low';
+                  const isAbnormal = statusLower === 'abnormal';
+                  const isVerification = Boolean(param.needs_verification) || statusLower.includes('verification');
 
                   const meaningText = param.meaning ? (param.meaning[language] || param.meaning.en) : '';
                   const adviceText = param.guidance ? (param.guidance[language] || param.guidance.en) : '';
 
-                  // Calculate percentage on linear range bar
-                  const min = param.low_ref * 0.7;
-                  const max = param.high_ref * 1.3;
-                  const range = max - min || 1;
-                  const clampedVal = Math.min(Math.max(param.value, min), max);
-                  const needlePercent = Math.round(((clampedVal - min) / range) * 100);
+                  const displayVal = param.value !== null && param.value !== undefined && param.value !== ''
+                    ? param.value
+                    : (param.raw_value || tr('Unreadable', 'अपठनीय', 'वाचता येत नाही'));
+
+                  const hasPlottableRange =
+                    typeof param.value === 'number' &&
+                    !Number.isNaN(param.value) &&
+                    typeof param.low_ref === 'number' &&
+                    typeof param.high_ref === 'number' &&
+                    param.high_ref > param.low_ref;
+
+                  let needlePercent = 50;
+                  if (hasPlottableRange) {
+                    const min = param.low_ref * 0.7;
+                    const max = param.high_ref * 1.3;
+                    const range = max - min || 1;
+                    const clampedVal = Math.min(Math.max(param.value, min), max);
+                    needlePercent = Math.round(((clampedVal - min) / range) * 100);
+                  }
 
                   return (
                     <div
                       key={idx}
                       className={`rounded-2xl p-4.5 border transition-all ${
-                        isNormal
+                        isVerification
+                          ? 'bg-slate-50 border-amber-300'
+                          : isNormal
                           ? 'bg-slate-50/70 border-slate-200/90'
-                          : isHigh
+                          : isHigh || isAbnormal
                           ? 'bg-rose-50/50 border-rose-200'
                           : 'bg-amber-50/50 border-amber-200'
                       }`}
@@ -2107,22 +2219,30 @@ export default function ReportAnalyzer() {
                           <h4 className="font-extrabold text-sm text-slate-900">
                             {param.name}
                           </h4>
-                    <span className="text-[11px] text-slate-500">
-                            {tr('Reference:', 'सामान्य सीमा:', 'संदर्भ मर्यादा:')} {param.reference_range} {param.unit}
+                          <span className="text-[11px] text-slate-500">
+                            {tr('Reference:', 'सामान्य सीमा:', 'संदर्भ मर्यादा:')} {param.reference_range ? `${param.reference_range} ${param.unit || ''}` : tr('Not Provided', 'उपलब्ध नहीं', 'दिलेले नाही')}
                           </span>
+                          {param.report_label && (
+                            <span className="block text-[10px] font-bold text-sky-700 mt-0.5">
+                              {tr('Report Label:', 'रिपोर्ट लेबल:', 'मूळ लेबल:')} {param.report_label}
+                            </span>
+                          )}
                         </div>
 
                         {/* Status Badge */}
                         <span className={`inline-flex items-center gap-1 text-xs font-black px-2.5 py-1 rounded-full ${
-                          isNormal
+                          isVerification
+                            ? 'bg-slate-200 text-slate-800'
+                            : isNormal
                             ? 'bg-emerald-100 text-emerald-800'
-                            : isHigh
+                            : isHigh || isAbnormal
                             ? 'bg-rose-100 text-rose-800'
                             : 'bg-amber-100 text-amber-800'
                         }`}>
-                          {isHigh && <ArrowUpRight className="w-3.5 h-3.5" />}
+                          {(isHigh || isAbnormal) && <ArrowUpRight className="w-3.5 h-3.5" />}
                           {isLow && <ArrowDownRight className="w-3.5 h-3.5" />}
                           {isNormal && <CheckCircle2 className="w-3.5 h-3.5" />}
+                          {isVerification && <AlertTriangle className="w-3.5 h-3.5" />}
                           <span>{translateTerm(param.status, language)}</span>
                         </span>
                       </div>
@@ -2132,9 +2252,9 @@ export default function ReportAnalyzer() {
                         <div>
                           <span className="text-[11px] text-slate-500 font-medium block">{tr('Your Value:', 'आपका मान:', 'तुमचे मूल्य:')}</span>
                           <span className={`text-base font-black ${
-                            isNormal ? 'text-slate-900' : isHigh ? 'text-rose-700' : 'text-amber-700'
+                            isVerification ? 'text-amber-800' : isNormal ? 'text-slate-900' : isHigh || isAbnormal ? 'text-rose-700' : 'text-amber-700'
                           }`}>
-                            {param.value} <span className="text-xs font-semibold text-slate-500">{param.unit}</span>
+                            {displayVal} {param.unit && <span className="text-xs font-semibold text-slate-500">{param.unit}</span>}
                           </span>
                         </div>
 
@@ -2150,26 +2270,36 @@ export default function ReportAnalyzer() {
                         )}
                       </div>
 
-                      {/* Visual Linear Range Bar */}
-                      <div className="space-y-1 mb-3">
-                        <div className="flex justify-between text-[10px] text-slate-400 font-bold">
-                          <span>{tr('Low', 'कम', 'कमी')} (&lt;{param.low_ref})</span>
-                          <span>{tr('Normal', 'सामान्य', 'सामान्य')}</span>
-                          <span>{tr('High', 'अधिक', 'जास्त')} (&gt;{param.high_ref})</span>
+                      {/* Visual Linear Range Bar (only when both numeric value and two-sided numeric ref exist) */}
+                      {hasPlottableRange ? (
+                        <div className="space-y-1 mb-3">
+                          <div className="flex justify-between text-[10px] text-slate-400 font-bold">
+                            <span>{tr('Low', 'कम', 'कमी')} (&lt;{param.low_ref})</span>
+                            <span>{tr('Normal', 'सामान्य', 'सामान्य')}</span>
+                            <span>{tr('High', 'अधिक', 'जास्त')} (&gt;{param.high_ref})</span>
+                          </div>
+                          <div className="relative h-2.5 w-full bg-slate-200 rounded-full overflow-hidden flex">
+                            <div className="w-[30%] bg-amber-400/80" />
+                            <div className="w-[40%] bg-emerald-500/80" />
+                            <div className="w-[30%] bg-rose-500/80" />
+                          </div>
+                          {/* Needle */}
+                          <div className="relative w-full h-2">
+                            <div
+                              className="absolute -top-3 w-2 h-3.5 bg-slate-900 rounded-xs shadow-md -translate-x-1/2"
+                              style={{ left: `${needlePercent}%` }}
+                            />
+                          </div>
                         </div>
-                        <div className="relative h-2.5 w-full bg-slate-200 rounded-full overflow-hidden flex">
-                          <div className="w-[30%] bg-amber-400/80" />
-                          <div className="w-[40%] bg-emerald-500/80" />
-                          <div className="w-[30%] bg-rose-500/80" />
+                      ) : (
+                        <div className="mb-3 px-2.5 py-1.5 rounded-lg bg-slate-100 text-[11px] text-slate-600 font-medium">
+                          {param.verification_reason || tr(
+                            'Status preserved from extracted report data; numeric two-sided range bar not plotted.',
+                            'रिपोर्ट में उपलब्ध डेटा के आधार पर स्थिति दिखाई गई है।',
+                            'मूळ अहवालातील नोंदीनुसार स्थिती दाखवली आहे.'
+                          )}
                         </div>
-                        {/* Needle */}
-                        <div className="relative w-full h-2">
-                          <div
-                            className="absolute -top-3 w-2 h-3.5 bg-slate-900 rounded-xs shadow-md -translate-x-1/2"
-                            style={{ left: `${needlePercent}%` }}
-                          />
-                        </div>
-                      </div>
+                      )}
 
                       {/* Clinical Meaning & Advice */}
                       <div className="space-y-1.5 text-xs text-slate-600 border-t border-slate-200/60 pt-2">
@@ -2181,7 +2311,7 @@ export default function ReportAnalyzer() {
                         )}
                         {adviceText && (
                           <p className={`leading-relaxed ${
-                            isNormal ? 'text-slate-600' : isHigh ? 'text-rose-900 font-medium' : 'text-amber-950 font-medium'
+                            isVerification ? 'text-amber-900 font-medium' : isNormal ? 'text-slate-600' : isHigh || isAbnormal ? 'text-rose-900 font-medium' : 'text-amber-950 font-medium'
                           }`}>
                             <strong className="text-slate-800">{tr('Recommendation:', 'सलाह:', 'शिफारस:')} </strong>
                             {adviceText}

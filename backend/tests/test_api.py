@@ -2245,6 +2245,227 @@ def test_truncated_trailing_jpeg_recovery_and_upload_byte_integrity(client, monk
         assert mri_rep['file_info']['received_size_bytes'] == len(raw_b)
 
 
+def test_written_lab_report_preserves_printed_labels_and_flags_verification(client):
+    """
+    Written lab reports must preserve explicit printed HIGH/LOW/NORMAL/ABNORMAL labels
+    even when internal fallback ranges would differ, compare unlabelled items against
+    the report's own reference ranges, and flag missing-ref or unreadable items for verification.
+    """
+    report_text = """
+    CITY DIAGNOSTIC LABORATORY
+    Patient Reference: Lab Verification Case
+    Examination Date: 12-03-2026
+
+    Hemoglobin: 12.6 g/dL [13.5 - 17.5] LOW
+    TSH: 5.1 uIU/mL NORMAL
+    CRP (C-Reactive Protein): 18 mg/L ABNORMAL
+    Fasting Blood Sugar (FBS): 142 mg/dL (70 - 100) HIGH
+    Total Cholesterol: 230 mg/dL (< 200)
+    HDL: 34 mg/dL (> 40)
+    Vitamin D3: Pending ng/mL (30 - 100)
+    Platelet Count: *** /cumm (150000 - 450000)
+    Serum Zinc: 88 mcg/dL
+    """
+
+    res = client.post('/api/reports/analyze', json={
+        'text': report_text,
+        'title': 'Comprehensive Written Lab Panel'
+    })
+    assert res.status_code == 200
+    payload = res.get_json()
+    report = payload['report']
+    params = {p['name'].lower(): p for p in report['parameters']}
+
+    # Explicit printed labels must be preserved verbatim regardless of hardcoded defaults
+    hb = next(v for k, v in params.items() if 'hemoglobin' in k)
+    assert hb['value'] == 12.6
+    assert hb['status'] == 'Low'
+    assert hb['report_label'] == 'LOW'
+    assert hb['label_source'] == 'report_printed'
+    assert hb['reference_range'] == '13.5 - 17.5'
+    assert hb['needs_verification'] is False
+
+    tsh = next(v for k, v in params.items() if 'tsh' in k)
+    assert tsh['value'] == 5.1
+    assert tsh['status'] == 'Normal'
+    assert tsh['report_label'] == 'NORMAL'
+    assert tsh['label_source'] == 'report_printed'
+    assert tsh['reference_range'] == 'Not Provided'
+
+    crp = next(v for k, v in params.items() if 'crp' in k)
+    assert crp['value'] == 18.0
+    assert crp['status'] == 'Abnormal'
+    assert crp['report_label'] == 'ABNORMAL'
+    assert crp['label_source'] == 'report_printed'
+    assert crp['reference_range'] == 'Not Provided'
+
+    fbs = next(v for k, v in params.items() if 'blood sugar' in k or 'glucose' in k)
+    assert fbs['status'] == 'High'
+    assert fbs['report_label'] == 'HIGH'
+    assert fbs['label_source'] == 'report_printed'
+
+    # Unlabelled rows with printed ranges must compare against the printed range (including < / >)
+    chol = next(v for k, v in params.items() if 'cholesterol' in k)
+    assert chol['value'] == 230.0
+    assert chol['status'] == 'High'
+    assert chol['reference_range'] == '< 200'
+    assert chol['label_source'] == 'reference_range_comparison'
+
+    hdl = next(v for k, v in params.items() if 'hdl' in k)
+    assert hdl['value'] == 34.0
+    assert hdl['status'] == 'Low'
+    assert hdl['reference_range'] == '> 40'
+    assert hdl['label_source'] == 'reference_range_comparison'
+
+    # Unreadable & missing reference rows must require manual verification and never invent ranges/Normal
+    vit_d = next(v for k, v in params.items() if 'vitamin d' in k)
+    assert vit_d['value'] is None
+    assert vit_d['status'] == 'Verification Needed'
+    assert vit_d['needs_verification'] is True
+    assert vit_d['label_source'] == 'unreadable_value'
+
+    platelets = next(v for k, v in params.items() if 'platelet' in k)
+    assert platelets['value'] is None
+    assert platelets['status'] == 'Verification Needed'
+    assert platelets['needs_verification'] is True
+
+    zinc = next(v for k, v in params.items() if 'zinc' in k)
+    assert zinc['value'] == 88.0
+    assert zinc['status'] == 'Verification Needed'
+    assert zinc['reference_range'] == 'Not Provided'
+    assert zinc['needs_verification'] is True
+    assert zinc['label_source'] == 'missing_reference'
+
+    assert len(report['verification_items']) >= 3
+    comp_en = report['comprehensive_explanation'].get('en', report['comprehensive_explanation'])
+    assert len(comp_en.get('abnormal_findings', [])) >= 5
+    assert 'verification' in comp_en.get('what_happened', '').lower() or '18' in comp_en.get('what_happened', '')
+
+
+def test_missing_reference_and_unreadable_only_lab_report_does_not_claim_normal(client):
+    """When all extracted lab rows lack references or are unreadable, report must request verification."""
+    report_text = """
+    Serum Copper: 95 mcg/dL
+    Serum Magnesium: ??? mg/dL
+    """
+    res = client.post('/api/reports/analyze', json={
+        'text': report_text,
+        'title': 'Incomplete Lab Sheet'
+    })
+    assert res.status_code == 200
+    rep = res.get_json()['report']
+    assert rep['severity'] == 'Verification Needed'
+    assert len(rep['parameters']) == 2
+    for p in rep['parameters']:
+        assert p['status'] == 'Verification Needed'
+        assert p['needs_verification'] is True
+        assert p['reference_range'] == 'Not Provided'
+    comp_en = rep['comprehensive_explanation'].get('en', rep['comprehensive_explanation'])
+    what_txt = comp_en['what_happened'].lower()
+    assert 'lacked a readable value' in what_txt or 'verification' in what_txt or 'unreadable' in what_txt
+
+
+def test_written_lab_ocr_upload_image_and_multipage_pdf(client, monkeypatch):
+    """
+    Test realistic written laboratory report image OCR (via monkeypatched Tesseract output + PNG upload)
+    and multi-page digital PDF upload for HIGH/LOW/NORMAL/ABNORMAL labels and unreadable rows.
+    """
+    import io
+    from PIL import Image, ImageDraw
+    from services import ocr_service
+    from routes import report_routes
+
+    # 1. Scanned laboratory report image upload with realistic OCR line output
+    img = Image.new('RGB', (800, 500), (255, 255, 255))
+    ImageDraw.Draw(img).rectangle([(20, 20), (780, 480)], outline=(0, 0, 0), width=2)
+    img_buf = io.BytesIO()
+    img.save(img_buf, format='PNG')
+    img_bytes = img_buf.getvalue()
+
+    simulated_ocr_text = (
+        "DR LAL PATHLABS\n"
+        "Test Name Result Unit Biological Ref. Interval\n"
+        "Hemoglobin 10.4 g/dL (13.0 - 17.0) LOW\n"
+        "HbA1c 7.4 % (4.0 - 5.6) HIGH\n"
+        "Creatinine 0.9 mg/dL (0.7 - 1.3) NORMAL\n"
+        "D-Dimer 680 ng/mL ABNORMAL\n"
+        "Serum Iron *** mcg/dL (60 - 170)\n"
+    )
+    ocr_mock = lambda _path: {
+        'text': simulated_ocr_text,
+        'ocr_status': 'success_image',
+        'extraction_method': 'ocr_tesseract',
+        'page_count': 1,
+        'pages': [{'page_number': 1, 'method': 'ocr_tesseract', 'text': simulated_ocr_text}],
+    }
+    monkeypatch.setattr(ocr_service, 'extract_text_from_file_detailed', ocr_mock)
+    monkeypatch.setattr(report_routes, 'extract_text_from_file_detailed', ocr_mock)
+    monkeypatch.setattr(
+        report_routes,
+        'interpret_medical_image_evidence',
+        lambda _path: {
+            'status': 'ok',
+            'configured': True,
+            'is_medical_image': True,
+            'image_category': 'lab_report',
+            'anatomical_region': 'general',
+            'confidence': 0.94,
+        },
+    )
+
+    res_img = client.post(
+        '/api/reports/upload',
+        data={'file': (io.BytesIO(img_bytes), 'lab_scan_report.png', 'image/png')},
+        content_type='multipart/form-data',
+    )
+    assert res_img.status_code == 200
+    rep_img = res_img.get_json()['report']
+    assert rep_img['modality'] == 'blood_test'
+    img_params = {p['name'].lower(): p for p in rep_img['parameters']}
+    assert next(v for k, v in img_params.items() if v.get('key') == 'hemoglobin')['status'] == 'Low'
+    assert next(v for k, v in img_params.items() if v.get('key') == 'hba1c')['status'] == 'High'
+    assert next(v for k, v in img_params.items() if v.get('key') == 'creatinine')['status'] == 'Normal'
+    assert next(v for k, v in img_params.items() if 'dimer' in k)['status'] == 'Abnormal'
+    iron = next(v for k, v in img_params.items() if 'iron' in k)
+    assert iron['status'] == 'Verification Needed'
+    assert iron['needs_verification'] is True
+
+    # 2. Multi-page PDF lab report (without monkeypatch — tests real pypdf extraction)
+    monkeypatch.undo()
+    pdf_bytes = _build_digital_pdf_bytes([
+        [
+            "ACME DIAGNOSTICS LAB REPORT",
+            "Page 1 - Complete Blood Count",
+            "Hemoglobin: 11.2 g/dL (13.0 - 17.0) LOW",
+            "Platelet Count: 240000 /cumm (150000 - 450000) NORMAL",
+        ],
+        [
+            "Page 2 - Biochemistry",
+            "SGPT (ALT): 78 U/L (< 45) HIGH",
+            "Uric Acid: 8.4 mg/dL ABNORMAL",
+            "Serum Folate: Pending ng/mL (3.0 - 17.0)",
+        ],
+    ])
+
+    res_pdf = client.post(
+        '/api/reports/upload',
+        data={'file': (io.BytesIO(pdf_bytes), 'multipage_lab.pdf', 'application/pdf')},
+        content_type='multipart/form-data',
+    )
+    assert res_pdf.status_code == 200
+    rep_pdf = res_pdf.get_json()['report']
+    assert rep_pdf['file_info']['page_count'] == 2
+    pdf_params = {p['name'].lower(): p for p in rep_pdf['parameters']}
+    assert next(v for k, v in pdf_params.items() if 'hemoglobin' in k)['status'] == 'Low'
+    assert next(v for k, v in pdf_params.items() if 'platelet' in k)['status'] == 'Normal'
+    assert next(v for k, v in pdf_params.items() if 'sgpt' in k or 'alt' in k)['status'] == 'High'
+    assert next(v for k, v in pdf_params.items() if 'uric' in k)['status'] == 'Abnormal'
+    folate = next(v for k, v in pdf_params.items() if 'folate' in k)
+    assert folate['status'] == 'Verification Needed'
+    assert folate['needs_verification'] is True
+
+
+
 
 
 
